@@ -1,0 +1,629 @@
+'use strict';
+// the design notes §2 and §4: Settings and More, rebuilt as a home page with category pages.
+// Settings home: Parano1d mode, the wallet card, category rows, then Help and legal.
+// Each category page opens with a header card (larger icon in a soft accent circle, the name in the
+// editorial font, one line). Rows carry an icon; standard looks use an outline icon in the accent colour,
+// Cyber uses pixel-panel icon tiles and Parano1d World uses the game's icons (or a riveted socket).
+// The existing cards (App lock, Background messages, watch and so on) are filled by their render*Setting
+// functions in app.js, which find their containers by id.
+
+// Parano1d World: the game's icon for a row icon where one exists; anything else sits in a riveted socket.
+const WORLD_ICON_ART = {
+  lock: 'icon-privacy', shield: 'icon-privacy', 'shield-check': 'icon-privacy', wallet: 'icon-dome', chat: 'icon-comms', bell: 'icon-alliance', photo: 'icon-nfts', globe: 'icon-network',
+  palette: 'icon-build', info: 'icon-support', help: 'icon-support', history: 'icon-receipts', receipt: 'icon-receipts', refresh: 'icon-sync',
+  nearby: 'icon-nearby', users: 'icon-squad', community: 'icon-squad', mining: 'icon-mining', home: 'icon-home', send: 'icon-send',
+  receive: 'icon-receive', more: 'icon-more', settings: 'icon-more', cube: 'icon-node',
+};
+// Order (owner, 27 Nov): System, Light, Dark, Terminal, Parano1d World, Cyber, in both editions.
+const SETTINGS_LOOKS = [
+  ['system', 'System', 'Follows your phone’s light or dark setting', 'monitor'],
+  ['light', 'Light', 'Always light', 'sun'],
+  ['dark', 'Dark', 'Always dark', 'moon'],
+  ['terminal', 'Terminal', 'Mint on deep green, with flowing code on the lock screen', 'terminal'],
+  ['world', 'Parano1d World', 'Lime on black, like the game', 'gamepad'],
+  ['cyber', 'Cyber', 'Pixel headings and outlined panels', 'grid'],
+];
+let settingsPage = 'home';
+
+function settingsIcon(name, danger = false) {
+  const art = WORLD_ICON_ART[name];
+  return element('span', { class: `row-icon${danger ? ' danger' : ''}${art ? ' has-art' : ''}`, 'aria-hidden': 'true' },
+    art ? element('img', { class: 'world-art', src: `world/${art}.png`, alt: '' }) : '', icon(name));
+}
+/** One settings row: an icon, a title, an optional one-line description, and a chevron or a control. */
+function settingsRow({ icon: name, title, detail = '', onclick, control, danger = false, check, id }) {
+  const text = element('span', { class: 'row-text' }, element('strong', { text: title }), detail ? element('small', { text: detail }) : '');
+  if (control) return element('div', { class: 'settings-line icon-row', ...(id ? { id } : {}) }, settingsIcon(name, danger), text, control);
+  const trailing = check !== undefined ? element('span', { class: `row-check${check ? ' on' : ''}`, 'aria-hidden': 'true' }, check ? icon('check') : '')
+    : element('span', { class: 'settings-chevron', 'aria-hidden': 'true', text: '›' });
+  const attrs = { class: `settings-row icon-row${danger ? ' danger-row' : ''}`, onclick, ...(id ? { id } : {}) };
+  if (check !== undefined) { attrs.role = 'radio'; attrs['aria-checked'] = String(!!check); }
+  return element('button', attrs, settingsIcon(name, danger), text, trailing);
+}
+function settingsSection(title, ...nodes) {
+  return element('section', { class: 'settings-group' }, title ? element('h3', { class: 'settings-group-title', text: title }) : '', element('div', { class: 'settings-group-body' }, ...nodes));
+}
+/** iOS 50/246 #59: settings pages no longer repeat their title in a big card; only the one-line note stays. */
+function settingsHero(name, title, line) {
+  return line ? element('p', { class: 'card-note settings-lead', 'data-page': title, text: line }) : '';
+}
+function settingsBack(label = 'Settings', to = showSettings) {
+  return element('button', { class: 'settings-back', onclick: () => to() }, icon('back'), label);
+}
+function settingsToggle(label, on, action) { return connectionToggle(label, on, async () => { await action(); render(); refreshSettings(); }); }
+function refreshSettings() { if ($('modal').open && $('modal').dataset.kind === 'SETTINGS') openSettingsPage(settingsPage); }
+
+function showSettings() { openSettingsPage('home'); }
+function openSettingsPage(page) {
+  settingsPage = page;
+  const pages = { home: settingsHome, wallet: settingsWallet, autolock: settingsAutoLock, accounts: () => settingsAccounts(false), accountsmanage: () => settingsAccounts(true), chat: settingsChat, nearby: settingsNearby, notifications: settingsNotifications, miningalerts: settingsMiningAlerts, voice: settingsVoice, nfts: settingsNfts, network: settingsNetwork, appearance: settingsAppearance, about: settingsAbout };
+  const [title, nodes, after] = (pages[page] || settingsHome)();
+  const scroll = $('modal-content').scrollTop;
+  const same = $('modal').open && $('modal').dataset.page === page;
+  modal(title, nodes, 'SETTINGS');
+  $('modal').dataset.page = page;
+  $('modal').addEventListener('close', () => { $('modal').dataset.page = ''; }, { once: true });
+  if (same) $('modal-content').scrollTop = scroll;
+  after?.();
+}
+
+function settingsHome() {
+  const paranoidOn = !!state.paranoid_mode;
+  const mode = settingsRow({ icon: paranoidOn ? 'shield-check' : 'shield', title: 'Parano1d mode', detail: paranoidOn ? 'On: blockchain peers only' : 'Most private. Blockchain peers only.',
+    control: settingsToggle('Parano1d mode', paranoidOn, async () => {
+      if (!state?.profile) { toast('Create or restore your identity first.'); return; }
+      // Turning Parano1d mode on or off recolours the whole page at once (applyTheme runs in render()).
+      state = await native('paranoid_mode', { enabled: !paranoidOn });
+    }) });
+  const status = state.watch_only ? 'Watch-only' : state.locked ? 'Locked' : 'Unlocked on this phone';
+  const address = state.profile?.address || '';
+  const card = element('button', { class: 'settings-wallet-card', onclick: () => openSettingsPage('wallet') }, ownAvatar(),
+    element('span', { class: 'row-text' }, element('strong', { text: state.watch_only ? 'Watch-only' : state.wallet_name || 'Main wallet' }),
+      element('small', { class: 'addr', text: address ? `${address.slice(0, 10)}…${address.slice(-6)}` : 'No address yet' }),
+      element('small', { class: `wallet-status${state.watch_only ? ' watch' : ''}`, text: status })), element('span', { class: 'settings-chevron', 'aria-hidden': 'true', text: '›' }));
+  const mining = typeof MiningUI !== 'undefined';
+  const nodes = [
+    element('div', { class: 'settings-group parano1d-mode' }, element('div', { class: 'settings-group-body' }, mode)),
+    element('div', { class: 'settings-group' }, card),
+    settingsSection('',
+      settingsRow({ icon: 'wallet', title: 'Wallet', detail: 'Lock, backup, accounts', onclick: () => openSettingsPage('wallet') }),
+      state.watch_only ? '' : settingsRow({ icon: 'chat', title: 'Chat', detail: 'Contacts and delivery', onclick: () => openSettingsPage('chat') }),
+      settingsRow({ icon: 'bell', title: 'Notifications', detail: 'What you’re alerted about', onclick: () => openSettingsPage('notifications') }),
+      settingsRow({ icon: 'photo', title: 'NFTs', detail: 'NFT pictures', onclick: () => openSettingsPage('nfts') }),
+      mining && !state.watch_only ? settingsRow({ icon: 'mining', title: 'Voice & car', id: 'settings-voice', detail: 'Off until you allow it', onclick: () => openSettingsPage('voice') }) : '',
+      settingsRow({ icon: 'globe', title: 'Network', detail: 'Connection and offline mode', onclick: () => openSettingsPage('network') }),
+      settingsRow({ icon: 'palette', title: 'Appearance', detail: !STORE_EDITION && mining ? 'Look, tabs and hidden balances' : 'Look and hidden balances', onclick: () => openSettingsPage('appearance') }),
+      settingsRow({ icon: 'info', title: 'About', detail: 'Version, privacy and help', onclick: () => openSettingsPage('about') })),
+    settingsSection('Help and legal',
+      settingsRow({ icon: 'flag', title: 'Report a problem', detail: 'Email support@koajent.com', onclick: () => run(null, () => native('report_email', { subject: 'Parano1d Android — problem report', body: `App: Parano1d Android ${state.app_version || ''}\nDescribe what happened:\n\n(Never include your recovery key or PIN.)` })) }),
+      settingsRow({ icon: 'globe', title: 'Support', onclick: () => run(null, () => native('open_link', { url: 'https://parano1dworld.com/support' })) }),
+      settingsRow({ icon: 'shield', title: 'Privacy policy', onclick: () => run(null, () => native('open_link', { url: 'https://parano1dworld.com/privacy' })) }),
+      settingsRow({ icon: 'layers', title: 'Documentation', onclick: () => run(null, () => native('open_link', { url: 'https://docs.parano1d.org' })) })),
+  ];
+  if (state.storage_full) nodes.unshift(element('section', { class: 'wallet-reminder' }, element('strong', { text: 'Storage is full' }), element('p', { text: 'Choose the chats to clear so new messages can arrive.' }), element('button', { class: 'outline-button', text: 'Choose chats', onclick: () => void ChatStorageUI.open() })));
+  return ['Settings', nodes];
+}
+
+function settingsWallet() {
+  return ['Wallet', [settingsBack(), settingsHero('wallet', 'Wallet', ''),
+    settingsSection('Wallet access', element('div', { id: 'security-setting' }), element('div', { id: 'capture-setting' }),
+      state.watch_only ? '' : settingsRow({ icon: 'key', id: 'app-code-row', title: state.app_code?.set ? `Change app ${codeLabel(state.app_code.kind)}` : 'Set app PIN or password', onclick: () => AppCodeSetup.open(false) }),
+      state.watch_only ? '' : settingsRow({ icon: 'key', id: 'master-key-row', title: 'Master key and backup', onclick: () => { $('modal').close(); WalletSetup.open('backup'); } }),
+      state.watch_only || !(state.security?.enabled || state.app_code?.set) ? '' : settingsRow({ icon: 'lock', title: 'Lock wallet now', id: 'lock-now', onclick: () => run(null, async () => { $('modal').close(); await native('lock_now'); }) }),
+      settingsRow({ icon: 'clock', title: 'Auto-lock', detail: autoLockLabel(state.auto_lock_seconds ?? 60), id: 'auto-lock-row', onclick: () => openSettingsPage('autolock') })),
+    state.watch_only ? settingsSection('Watch-only address', watchAddressEditor()) : '',
+    state.watch_only || !state.accounts ? '' : settingsSection('Wallet management',
+      settingsRow({ icon: 'person', title: 'Your wallets', detail: state.wallet_name || '', id: 'accounts-row', onclick: () => openSettingsPage('accounts') }),
+      settingsRow({ icon: 'trash', danger: true, id: 'erase-ten-row', title: 'Erase local wallet key after 10 wrong app-code entries',
+        control: (() => { const t = settingsToggle('Erase local wallet key after 10 wrong app-code entries', !!state.app_code?.erase_on_ten, async () => {
+          if (state.app_code?.erase_on_ten) { state = await native('app_code_erase', { enabled: false }); return; }
+          confirmEraseOnTen();
+        }); if (!state.app_code?.set) t.disabled = true; return t; })() }),
+      element('details', { class: 'advanced-settings' }, element('summary', { text: 'About local key erase' }),
+        element('p', { class: 'card-note', text: 'Off by default. Only wrong app PIN/password entries count, not fingerprint or phone-PIN failures. A thief can intentionally trigger this erase. Funds remain on-chain and anyone with the original master key can restore them. Pending signed payments may still settle.' }))),
+    state.watch_only ? '' : settingsSection('Send screen', sendLayoutRow()),
+    state.watch_only ? '' : settingsSection('Large payments', largePaymentsSetting()),
+    settingsSection('Backup',
+      settingsRow({ icon: 'key', title: 'Save an encrypted backup', detail: state.backup_saved ? 'Saved on this phone' : 'Recommended', onclick: showBackup }),
+      settingsRow({ icon: 'download', title: 'Import a payment receipt', onclick: showImportReceipt })),
+    settingsSection('Wear OS watch', element('div', { id: 'watch-setting' }))],
+  () => { renderSecuritySetting(); renderCaptureSetting(); renderWatchSetting(); }];
+}
+
+/** iOS 230 large-payment pause: off by default; from 1000 NOID; a zero or invalid amount never pauses. */
+function largePaymentsSetting() {
+  const p = state.prefs || {}, on = !!p.large_payments, threshold = p.large_payments_threshold ?? '1000';
+  const valid = /^\d{1,12}(\.\d{1,6})?$/.test(threshold) && Number(threshold) > 0;
+  const toggle = settingsRow({ icon: 'shield', id: 'large-payments-row', title: 'Pause before large payments',
+    control: settingsToggle('Pause before large payments', on, async () => { state = await native('prefs_set', { large_payments: !on }); }) });
+  const input = element('input', { id: 'large-payments-threshold', type: 'text', inputmode: 'decimal', value: threshold, 'aria-label': 'Large payment amount in NOID', class: 'inline-amount' });
+  input.addEventListener('change', () => run(null, async () => { state = await native('prefs_set', { large_payments_threshold: input.value.trim() }); refreshSettings(); }));
+  return element('div', {}, toggle,
+    on ? element('label', { class: 'settings-row', id: 'large-payments-from' }, element('span', { text: 'From' }), input, element('span', { class: 'card-note', text: 'NOID' })) : '',
+    on && !valid ? element('p', { class: 'card-note orange', id: 'large-payments-invalid', text: 'Enter an amount above zero.' }) : '',
+    element('p', { class: 'card-note', text: 'After your fingerprint, screen lock or app code, payments of this size or more (amount plus fee) wait 10 seconds so you can cancel. Nothing is signed until the wait ends.' }));
+}
+
+function settingsChat() {
+  return ['Chat', [settingsBack(), settingsHero('chat', 'Chat', ''),
+    settingsSection('How messages travel',
+      settingsRow({ icon: 'globe', title: 'Online message delivery', detail: 'Encrypted through chat.parano1d.org, which can’t read messages but sees which chat identities talk and when. Off: nearby phones only.',
+        control: settingsToggle('Online message delivery', !!state.online_delivery, async () => { state = await native('online_delivery', { enabled: !state.online_delivery }); }) }),
+      settingsRow({ icon: 'nearby', title: 'Nearby relay', detail: 'Pass messages to nearby phones over Bluetooth.', onclick: () => openSettingsPage('nearby') }),
+      element('div', { id: 'public-chat-setting' })),
+    settingsSection('Your avatar', element('button', { class: 'settings-row icon-row', id: 'personalize-avatar', onclick: () => Avatars.showSettings() },
+      Avatars.own(element('span', { class: 'avatar row-avatar', 'data-own-avatar': '' })), element('span', { class: 'row-text' }, element('strong', { text: 'Personalize avatar' }), element('small', { text: 'A character, pixel art, symbol or monogram' })), element('span', { class: 'settings-chevron', 'aria-hidden': 'true', text: '›' }))),
+    settingsSection('Your contacts',
+      settingsRow({ icon: 'block', title: 'Blocked contacts', onclick: () => ChatSafety.blockedList() }),
+      settingsRow({ icon: 'flag', title: 'Chat rules', onclick: () => ChatSafety.showRules() }),
+      settingsRow({ icon: 'layers', title: 'Chat storage', onclick: () => void ChatStorageUI.open() }))],
+  () => renderPublicChatSetting()];
+}
+
+function settingsNearby() {
+  return ['Nearby relay', [settingsBack('Chat', () => openSettingsPage('chat')), settingsHero('nearby', 'Nearby relay', 'Messages and payments with nearby phones over Bluetooth.'), element('div', { id: 'nearby-panel' })], () => renderNearbyPanel()];
+}
+
+function settingsNotifications() {
+  if (!miningAlertState) loadMiningAlerts().then(() => { if (settingsPage === 'notifications') refreshSettings(); });
+  const a = state.alerts || {};
+  const alert = (key, name, title) => settingsRow({ icon: name, title, id: `alert-${key}`, control: settingsToggle(title, !!a[key], async () => {
+    if (!a[key] && a.allowed === false) { await native('notification_settings'); toast('Allow notifications for Parano1d, then turn this on.'); return; }
+    state = await native('alerts_set', { [key]: !a[key] });
+  }) });
+  return ['Notifications', [settingsBack(), settingsHero('bell', 'Notifications', 'Alerts show amounts and names, never full addresses or keys. Hide balances hides amounts too.'),
+    // iOS 236: one switch per asset and direction. New switches start from the old combined ones.
+    settingsSection('Received',
+      alert('balance', 'receive', 'NOID'), alert('tokens_in', 'layers', 'Tokens'), alert('nfts_in', 'photo', 'NFTs'),
+      element('p', { class: 'card-note', text: 'Each alert says what changed: the amount, the token or NFT and the block it was verified at. A NOID increase can include a transfer, a reward or returned change; review history to identify it.' })),
+    settingsSection('Sent',
+      alert('sends', 'outgoing', 'NOID'), alert('tokens_out', 'layers', 'Tokens'), alert('nft_changes', 'photo', 'NFTs'),
+      element('p', { class: 'card-note', text: 'You\'re alerted when a send from this phone goes out and again when it confirms, with a shortened recipient and transaction ID. You\'re also alerted if anything leaves this wallet from somewhere else.' })),
+    settingsSection('Mining', settingsRow({ icon: 'mining', title: 'Mining alerts', id: 'notifications-mining-alerts', detail: miningAlertState?.any ? 'On' : 'Off',
+      onclick: () => { miningAlertsFrom = 'notifications'; openSettingsPage('miningalerts'); } })),
+    settingsSection('Private chat', alert('messages', 'chat', 'New private messages'),
+      element('p', { class: 'card-note', text: 'Alerts say only that a new private message arrived. Message text is never shown in alerts. Tap an alert to open the conversation after unlocking.' })),
+    settingsSection('Delivery', alert('foreground', 'bell', 'Show alerts while the app is open'), element('div', { id: 'background-setting' }),
+      settingsRow({ icon: 'settings', title: 'Open Android notification settings', onclick: () => run(null, () => native('notification_settings')) }))], () => renderBackgroundSetting()];
+}
+
+// ---- Mining alerts (iOS 203 MiningAlertsSettingsView): every alert off by default; checks run on this phone only ----
+let miningAlertState = null, miningAlertError = '', miningAlertsFrom = 'notifications';
+async function loadMiningAlerts() { try { miningAlertState = await native('mining_alerts'); } catch { } return miningAlertState; }
+function openMiningAlerts(from = 'mining') { miningAlertsFrom = from; miningAlertError = ''; openSettingsPage('miningalerts'); loadMiningAlerts().then(() => { if (settingsPage === 'miningalerts') refreshSettings(); }); }
+function settingsMiningAlerts() {
+  const a = miningAlertState || {};
+  if (!miningAlertState) loadMiningAlerts().then(() => { if (settingsPage === 'miningalerts') refreshSettings(); });
+  const save = async changes => {
+    miningAlertError = '';
+    try { miningAlertState = await native('mining_alerts_set', changes); }
+    catch (error) { miningAlertError = explainError(error.message); } // refused: the switch stays off
+    refreshSettings(); MiningUI.paintIfShown?.();
+  };
+  const sw = (key, name, title) => settingsRow({ icon: name, title, id: `mining-alert-${key}`, control: connectionToggle(title, !!a[key], () => save({ [key]: !a[key] })) });
+  const margin = a.margin || 5;
+  const stepper = a.hot ? element('div', { class: 'settings-line mining-margin', id: 'mining-alert-margin' }, element('span', { class: 'row-text' }, element('strong', { text: 'Warn me' }), element('small', { text: `${margin} °C before the limit` })),
+    element('button', { class: 'outline-button', 'aria-label': 'Warn closer to the limit', ...(margin <= 1 ? { disabled: '' } : {}), text: '−', onclick: () => save({ margin: margin - 1 }) }),
+    element('button', { class: 'outline-button', 'aria-label': 'Warn further from the limit', ...(margin >= 20 ? { disabled: '' } : {}), text: '+', onclick: () => save({ margin: margin + 1 }) })) : '';
+  const back = miningAlertsFrom === 'mining' ? settingsBack('Mining', () => $('modal').close()) : settingsBack('Notifications', () => openSettingsPage('notifications'));
+  return ['Mining alerts', [back, settingsHero('bell', 'Mining alerts', 'When a computer needs you. No addresses or amounts.'),
+    settingsSection('Alert me when', sw('offline', 'globe', 'A computer goes offline'), sw('safety', 'shield', 'A safety stop or cooldown happens'),
+      sw('hot', 'thermometer', 'A GPU runs hot'), stepper, sw('stopped', 'clock', 'Mining stops by itself'), sw('rejects', 'flag', 'Rejected shares go above 5%'),
+      miningAlertError ? element('p', { class: 'mining-note orange', id: 'mining-alerts-error', text: miningAlertError }) : ''),
+    settingsSection('How they arrive',
+      element('details', { class: 'advanced-settings', id: 'mining-alerts-how' }, element('summary', { text: 'When you’ll get them' }),
+        element('p', { class: 'card-note', text: 'While Parano1d is open, every computer is checked about once a minute, so alerts arrive within a minute or two.' }),
+        element('p', { class: 'card-note', text: 'While it’s closed, Android decides when the app may check, about every 15 minutes or longer. Battery saver can delay checks.' }),
+        element('p', { class: 'card-note', text: 'A computer counts as offline after two missed checks in a row, and you’re told when it’s back.' }),
+        element('p', { class: 'card-note', text: 'Alerts come only from the signed status your own computers send this phone. Nothing is sent to a notification service.' }),
+        a.background === false ? element('p', { class: 'card-note orange', text: 'This phone’s mining keys need you to unlock each time, so checks only run while Parano1d is open.' }) : ''),
+      settingsRow({ icon: 'settings', title: 'Open Android notification settings', onclick: () => run(null, () => native('notification_settings')) }))]];
+}
+
+// ---- Voice & car (the design notes, Android): every car option is off until turned on; turning one on
+// shows what it allows and asks for the fingerprint or screen lock. Android has no voice commands for apps yet. ----
+let voiceState = null, voiceError = '';
+async function loadVoice() { try { voiceState = await native('mining_voice'); } catch { } return voiceState; }
+const VOICE_NOTICES = {
+  mining_status: ['Mining status in the car', 'Your computers’ names and status will show on the car screen while your phone is connected and unlocked.'],
+  mining_stop: ['Stop mining from the car', 'Anyone in the car with your unlocked phone connected could stop mining on your computers. Each Stop is confirmed on the car screen first.'],
+  mining_start_stop: ['Start and stop mining from the car', 'Anyone in the car with your unlocked phone connected could start or stop mining on your computers. Only start mining if nothing else is mining on that computer’s GPUs.'],
+  confirm_start_stop: ['Start and Stop without a fingerprint', 'Start and Stop in the Mining tab will work with a tap while your wallet is unlocked.'],
+  chat_read: ['Read messages in the car', 'While Android Auto is connected and your wallet is unlocked, new private messages show on the car screen with the sender’s name, and Android Auto can read them aloud. Google’s Android Auto handles the text. Messages stay end-to-end encrypted on the relay.'],
+  chat_send: ['Reply by voice in the car', 'Your spoken reply goes through Google’s speech recognition before it’s encrypted and sent. Replies go only to your saved contacts, and only while your wallet is unlocked.'],
+};
+function voiceNotice(key) {
+  const [title, text] = VOICE_NOTICES[key];
+  return new Promise(resolve => {
+    let answered = false; const answer = yes => { if (answered) return; answered = true; resolve(yes); };
+    modal(title, [element('p', { class: 'card-note', id: 'voice-notice', text }),
+      element('button', { class: 'primary-button', id: 'voice-notice-go', text: key === 'confirm_start_stop' ? 'Turn off' : 'Turn on', onclick: () => answer(true) }),
+      element('button', { class: 'outline-button', text: 'Cancel', onclick: () => { answer(false); $('modal').close(); } })], 'VOICE');
+    $('modal').addEventListener('close', () => answer(false), { once: true });
+  });
+}
+function settingsVoice() {
+  const v = voiceState || {};
+  if (!voiceState) loadVoice().then(() => { if (settingsPage === 'voice') refreshSettings(); });
+  const loosening = key => key === 'confirm_start_stop' ? v[key] !== false : !v[key];
+  const flip = async key => {
+    voiceError = '';
+    const next = key === 'confirm_start_stop' ? v[key] === false : !v[key];
+    if (loosening(key) && !(await voiceNotice(key))) { openSettingsPage('voice'); return; }
+    try { voiceState = await native('mining_voice_set', { [key]: next }); }
+    catch (error) { voiceError = explainError(error.message); } // not confirmed: nothing changes
+    openSettingsPage('voice');
+  };
+  const sw = (key, name, title, detail) => settingsRow({ icon: name, title, detail, id: `voice-${key}`, control: connectionToggle(title, key === 'confirm_start_stop' ? v[key] !== false : !!v[key], () => flip(key)) });
+  const nodes = [settingsBack(), settingsHero('mining', 'Voice & car', 'Everything here is off until you turn it on.')];
+  if (v.car_available) nodes.push(settingsSection('Android Auto · mining',
+    sw('mining_status', 'mining', 'Mining status in the car', 'Each computer: name, Mining, Idle or Offline, hashrate and hottest GPU. Never an address, pool, payout or amount.'),
+    sw('mining_stop', 'shield', 'Stop mining from the car', 'One tap on a computer, then Stop to confirm.'),
+    sw('mining_start_stop', 'bolt', 'Start and stop mining from the car', 'Only one of these two can be on.'),
+    element('p', { class: 'card-note', text: 'The car screen needs your phone unlocked, and stays off while Offline mode or App VPN is on. A computer’s own “Allow control from a phone” switch always wins. Every Start or Stop from the car shows a notification on this phone.' })));
+  if (v.car_available) nodes.push(settingsSection('Android Auto · messages', ...(v.paranoid
+    ? [settingsRow({ icon: 'chat', title: 'Read messages in the car', id: 'voice-chat_read', detail: 'Off in Parano1d mode' }), settingsRow({ icon: 'send', title: 'Reply by voice in the car', id: 'voice-chat_send', detail: 'Off in Parano1d mode' }),
+       element('p', { class: 'card-note', id: 'voice-chat-paranoid', text: 'Parano1d mode turns these off, because Android Auto handles speech and text through Google.' })]
+    : [sw('chat_read', 'chat', 'Read messages in the car', 'Sender and text on the car screen, only while Android Auto is connected and your wallet is unlocked. Payment messages are never read out.'),
+       sw('chat_send', 'send', 'Reply by voice in the car', 'Dictate a reply to a saved contact. Nothing is sent while the wallet is locked.')])));
+  nodes.push(settingsSection('In the app',
+    sw('confirm_start_stop', 'shield-check', 'Fingerprint or screen lock for Start and Stop', v.confirm_start_stop === false ? 'Off: Start and Stop work with a tap while your wallet is unlocked.' : 'Asked each time you start or stop mining.'),
+    voiceError ? element('p', { class: 'mining-note orange', id: 'voice-error', text: voiceError }) : ''));
+  nodes.push(settingsSection('Never in the car or by voice',
+    element('p', { class: 'card-note', id: 'voice-never', text: 'Sending NOID, tokens or NFTs; approving payment requests; showing keys or the backup; pairing computers; changing mining power, temperature limit, safety stop or CPU threads. Payout, pool and miner programs can only be changed on the computer itself.' }),
+    element('p', { class: 'card-note', text: 'Voice commands through Google Assistant or Gemini aren’t available on Android yet.' })));
+  return ['Voice & car', nodes];
+}
+
+function settingsNfts() {
+  return ['NFTs', [settingsBack(), settingsHero('photo', 'NFTs', 'Every picture is checked against the blockchain.'),
+    settingsSection('Pictures', settingsRow({ icon: 'photo', title: 'Show NFT and token artwork', detail: 'Pictures load from tradedata.parano1d.org, which can see your IP address and which images you view. Each image is checked against its on-chain metadata hash. On by default; turn it off here. Offline mode always blocks it.',
+      control: settingsToggle('Show NFT and token artwork', state.prefs?.external_media !== false, async () => { await setArtwork(state.prefs?.external_media === false); }) }))]];
+}
+
+function settingsNetwork() {
+  const livePrices = state.prefs?.live_prices !== false;
+  const backgroundNode = state.prefs?.background_node !== false;
+  const relays = field('Delivery relays · one HTTPS address per line', { multiline: true, value: (state.settings?.relays || []).join('\n'), placeholder: 'https://your-relay.example' });
+  const rpc = field('Your own node (optional) · tried first', { value: state.settings?.rpc || '', placeholder: 'https://your-node.example/rpc' });
+  const backups = field('Backup nodes · up to three, one per line. Fast mode tries the Parano1d World node, your nodes, the public node chat.parano1d.org, then mainnet peers. Your phone verifies every answer. Parano1d mode always uses peers.', { multiline: true, value: (state.settings?.rpc_backups || []).join('\n'), placeholder: 'https://backup-node.example/rpc' });
+  const save = element('button', { class: 'primary-button', text: 'Save connection settings ↗', onclick: () => run(save, async () => {
+    state = await native('settings', { relays: relays.input.value.split('\n').map((s) => s.trim()).filter(Boolean), rpc: rpc.input.value.trim(), rpc_backups: backups.input.value.split('\n').map((s) => s.trim()).filter(Boolean) }); $('modal').close(); render(); await poll();
+  }) });
+  // iOS 229 (owner: "all wallets should work the same"): one Connection choice, Fast (default) or Parano1d.
+  const paranoidOn = !!state.paranoid_mode;
+  const pickMode = (on) => run(null, async () => { if (on === paranoidOn) return; state = await native('paranoid_mode', { enabled: on }); render(); refreshSettings(); });
+  const modes = element('div', { class: 'segmented connection-mode', id: 'connection-mode', role: 'group', 'aria-label': 'Connection' },
+    element('button', { type: 'button', 'data-mode': 'fast', class: paranoidOn ? '' : 'active', 'aria-pressed': String(!paranoidOn), text: 'Fast', onclick: () => pickMode(false) }),
+    element('button', { type: 'button', 'data-mode': 'paranoid', class: paranoidOn ? 'active' : '', 'aria-pressed': String(paranoidOn), text: 'Parano1d', onclick: () => pickMode(true) }));
+  return ['Network', [settingsBack(), settingsHero('globe', 'Network', ''),
+    settingsSection('Connection', element('div', { class: 'settings-line-block' }, modes,
+      element('p', { class: 'card-note', id: 'connection-mode-note', text: paranoidOn
+        ? 'Parano1d: peers only. No server sees your address. Slower, especially the first check.'
+        : 'Fast (default): data comes from the Parano1d World node, your backup nodes, the public node, then peers. Your phone checks every answer; a node can slow it down but never change an answer.' }))),
+    settingsSection('Internet',
+      settingsRow({ icon: 'globe', title: 'Offline mode', id: 'offline-row', detail: 'Pauses every internet request. Bluetooth keeps working. Turns on by itself when there’s no internet.',
+        control: settingsToggle('Offline mode', !!state.offline, async () => { state = await native('offline_mode', { enabled: !state.offline }); }) }),
+      settingsRow({ icon: 'receive', title: 'Live USD estimates', detail: `Price requests omit your wallet address. Estimates need a price at most 30 minutes old. Paused while App VPN is on.${priceFresh() ? ` Updated ${time(usdQuote.updated_ms)}.` : ''}`,
+        control: settingsToggle('Live USD estimates', livePrices, async () => { state = await native('prefs_set', { live_prices: !livePrices }); usdQuote = null; refreshUsd(true); }) })),
+    settingsSection('Verification', element('div', { id: 'node-setting' }),
+      settingsRow({ icon: 'refresh', title: 'Update in background', detail: 'While charging on Wi-Fi, Android may run the on-device node with the app closed, so the chain, tokens and NFTs are close to current when you open it. Public chain data only: no keys, nothing is signed or sent.',
+        control: settingsToggle('Update in background', backgroundNode, async () => { state = await native('prefs_set', { background_node: !backgroundNode }); }) }),
+      settingsRow({ icon: 'check', title: 'Network check', detail: 'Internet, App VPN, node, peers, tokens and NFTs, chat safety list', onclick: showNetworkCheck })),
+    element('details', { class: 'advanced-settings' }, element('summary', { text: 'Advanced' }), element('p', { text: 'Backup nodes and message relays. Your phone verifies every answer from them.' }), rpc.label, backups.label, relays.label, save,
+      settingsRow({ icon: 'nearby', title: 'App VPN and connections', detail: 'Peers, App VPN and nearby', onclick: showConnections }), element('p', { text: 'Direct-message encryption: X25519 and XSalsa20-Poly1305. The community chat and NOID payments are public.' }))],
+  () => renderNodeSetting()];
+}
+
+/** iOS AccountsView: master keys on this phone, then the accounts derived from the selected one. */
+function settingsAccounts(manage = false) {
+  const here = () => openSettingsPage(manage ? 'accountsmanage' : 'accounts');
+  const a = state.accounts || { wallets: [] };
+  const roots = a.wallets, current = roots.find((w) => w.root === a.selected_root) || roots[0];
+  const call = (op, args = {}, done) => run(null, async () => { const next = await native(op, args); state = next; render(); refreshSettings(); done?.(next); });
+  const ask = (title, label, value, save) => {
+    const input = element('input', { value, maxlength: '40', 'aria-label': label });
+    const go = element('button', { class: 'primary-button', text: 'Save', onclick: () => { const name = input.value.trim(); if (!name) return; $('modal').close(); save(name); } });
+    modal(title, [element('label', { class: 'field' }, element('span', { text: label }), input), element('p', { class: 'card-note', text: 'The name is saved only on this device.' }), go,
+      element('button', { class: 'outline-button', text: 'Cancel', onclick: here })], 'WALLETS');
+  };
+  const confirmRemove = (title, text, action) => modal(title, [element('p', { text }),
+    element('button', { class: 'primary-button danger-fill', text: 'Remove from this device', onclick: action }),
+    element('button', { class: 'outline-button', text: 'Cancel', onclick: here })], 'WALLETS');
+  const rootMenu = (w, i) => modal(w.name, [element('div', { class: 'modal-actions' },
+    element('button', { text: 'Rename', onclick: () => ask('Rename wallet', 'Wallet name', w.name, (name) => call('accounts_rename_root', { root: w.root, name }, here)) }),
+    w.root === a.default_root ? '' : element('button', { text: 'Set as default', onclick: () => { $('modal').close(); call('accounts_default', { root: w.root }, here); } }),
+    roots.length > 1 ? element('button', { text: 'Reorder wallets', onclick: reorderWallets }) : '',
+    element('button', { text: w.hidden ? 'Show in the main list' : 'Hide from the main list', onclick: () => { $('modal').close(); call('accounts_hide', { root: w.root, hidden: !w.hidden }, here); } }),
+    w.origin ? '' : element('button', { class: 'danger', text: 'Remove from this device', onclick: () => confirmRemove(`Remove ${w.name}?`, 'This deletes its local key and saved account list from this phone. It does not move or erase on-chain funds. Confirm you have its master key backup. Pending payments block removal.', () => { $('modal').close(); call('accounts_remove_root', { root: w.root }, here); }) }))], 'WALLET');
+  // iOS 200: drag to reorder. The wallet order is saved in the encrypted store (Save / Cancel);
+  // the account order is how this phone lists them, saved as each row is moved (as iOS's UserDefaults order).
+  const reorderWallets = () => ReorderList.open({ title: 'Reorder wallets', eyebrow: 'WALLETS', mode: 'save',
+    items: roots.map((w) => ({ id: w.root, title: w.name, subtitle: `${w.root.slice(0, 10)}…${w.root.slice(-6)}`, icon: 'wallet' })),
+    onSave: async (order) => { const next = await native('accounts_order', { roots: order }); state = next; render(); refreshSettings(); here(); },
+    onCancel: here });
+  const orderKey = (root) => `accounts-order:${root}`;
+  const orderedAccounts = (w) => {
+    let saved = []; try { saved = JSON.parse(localStorage.getItem(orderKey(w.root)) || '[]'); } catch { }
+    const rank = new Map(saved.map((index, at) => [index, at]));
+    return w.accounts.slice().sort((x, y) => (rank.has(x.index) ? rank.get(x.index) : 1e6 + x.index) - (rank.has(y.index) ? rank.get(y.index) : 1e6 + y.index));
+  };
+  const reorderAccounts = () => ReorderList.open({ title: 'Reorder accounts', eyebrow: 'ACCOUNTS', mode: 'live',
+    items: orderedAccounts(current).map((acc) => ({ id: String(acc.index), title: acc.name, subtitle: `${acc.address.slice(0, 10)}…${acc.address.slice(-6)} · #${acc.index}`, icon: 'person' })),
+    onSave: async (order) => { try { localStorage.setItem(orderKey(current.root), JSON.stringify(order.map(Number))); } catch { } },
+    onDone: here });
+  const walletRow = (w, i) => element('div', { class: `account-root${w.root === current?.root ? ' selected' : ''}`, 'data-root': w.root },
+    element('button', { class: 'settings-row icon-row', 'aria-pressed': String(w.root === current?.root), onclick: () => { if (w.root !== current?.root) call('accounts_select', { root: w.root }, here); } },
+      settingsIcon('wallet'), element('span', { class: 'row-text' }, element('strong', { text: w.name }),
+        element('small', { class: 'addr', text: `${w.root.slice(0, 10)}…${w.root.slice(-6)}` }),
+        w.root === a.default_root ? element('small', { class: 'account-tag', text: 'DEFAULT' }) : '', w.hidden ? element('small', { class: 'account-tag muted', text: 'HIDDEN FROM MAIN LIST' }) : ''),
+      w.root === current?.root ? element('span', { class: 'row-check on', 'aria-hidden': 'true' }, icon('check')) : element('span')),
+    element('button', { class: 'icon-button', 'aria-label': `Options for ${w.name}`, onclick: () => rootMenu(w, i) }, icon('more')));
+  const accountRow = (acc) => element('div', { class: `account-row${acc.index === current.selected ? ' selected' : ''}`, 'data-index': String(acc.index) },
+    element('button', { class: 'settings-row icon-row', role: 'radio', 'aria-checked': String(acc.index === current.selected), onclick: () => { if (acc.index !== current.selected) call('accounts_select', { root: current.root, index: acc.index }, here); } },
+      settingsIcon('person'), element('span', { class: 'row-text' }, element('strong', { text: acc.name }), element('small', { class: 'addr', text: `${acc.address.slice(0, 10)}…${acc.address.slice(-6)} · #${acc.index}${acc.used ? ' · used' : ''}` })),
+      acc.index === current.selected ? element('span', { class: 'row-check on', 'aria-hidden': 'true' }, icon('check')) : element('span')),
+    element('button', { class: 'icon-button', 'aria-label': `Options for ${acc.name}`, onclick: () => modal(acc.name, [element('div', { class: 'modal-actions' },
+      element('button', { text: 'Rename', onclick: () => ask('Rename account', 'Account name', acc.name, (name) => call('accounts_rename', { root: current.root, index: acc.index, name }, here)) }),
+      current.accounts.length > 1 ? element('button', { class: 'danger', text: 'Remove account', onclick: () => confirmRemove(`Remove ${acc.name}?`, 'This removes the account from the list, not its funds or master key. You can derive it again with its account index.', () => { $('modal').close(); call('accounts_remove', { root: current.root, index: acc.index }, here); }) }) : '',
+      element('button', { text: 'Cancel', onclick: here }))], 'ACCOUNT') }, icon('more')));
+  const scanFrom = current?.scan_next || 0;
+  const separate = (mode) => { $('modal').close(); WalletSetup.open(mode, { separate: true }); };
+  // iOS 41–43 (#29, #32, #34, #35): a total card for the open key, one balance card per wallet (name with a pencil,
+  // balance, short address with copy / share / QR, "Verified · block N", Open / Default, trash), then Add, Import / New,
+  // View master key backup and Organize and manage. Other master keys are collapsible cards.
+  const saved = (address) => WalletBalances.get(address);
+  const short = (address) => `${address.slice(0, 9)}…${address.slice(-6)}`;
+  const openAddress = state.profile?.address || '';
+  const card = (w, acc) => {
+    const open = acc.address === openAddress, known = open && state.chain?.balance ? { balance: state.chain.balance, height: state.chain.balance_height || state.chain.height } : saved(acc.address);
+    const pick = () => { if (!open) call('accounts_select', { root: w.root, index: acc.index }, here); };
+    return element('div', { class: `wallet-card${open ? ' open' : ''}`, 'data-address': acc.address, 'data-index': String(acc.index) },
+      element('div', { class: 'wallet-card-top' },
+        element('button', { class: 'wallet-card-name', 'aria-label': `Rename ${acc.name}`, onclick: () => ask('Rename wallet', 'Wallet name', acc.name, (name) => call('accounts_rename', { root: w.root, index: acc.index, name }, here)) },
+          element('strong', { text: acc.name }), icon('pencil')),
+        open ? element('small', { class: 'account-tag', text: 'OPEN' }) : '', w.root === a.default_root && acc.index === 0 ? element('small', { class: 'account-tag muted', text: 'DEFAULT' }) : '',
+        acc.index === 0 || w.accounts.length < 2 ? '' : element('button', { class: 'icon-button wallet-card-trash', 'aria-label': `Remove ${acc.name}`, onclick: () => confirmRemove(`Remove ${acc.name}?`, 'This removes the wallet from this list, not its funds or master key. You can add it again from the same key.', () => { $('modal').close(); call('accounts_remove', { root: w.root, index: acc.index }, here); }) }, icon('trash'))),
+      // The card content opens the wallet; the icons are real buttons of their own (iOS: a big button swallows inner taps).
+      element('div', { class: 'wallet-card-body', role: 'button', tabindex: '0', onclick: pick, onkeydown: (e) => { if (e.key === 'Enter') pick(); } },
+        element('strong', { class: 'wallet-card-balance', text: hideBalances ? '••••' : known ? `${known.balance} NOID` : 'Not checked yet' }),
+        element('small', { class: 'card-note', text: known?.height ? `Verified · block ${Number(known.height).toLocaleString()}${open ? '' : ' · saved'}` : open ? 'Checking…' : 'Open it to check' })),
+      element('div', { class: 'wallet-card-address' }, element('small', { class: 'mono', text: short(acc.address) }),
+        element('button', { class: 'icon-button', 'aria-label': `Copy ${acc.name} address`, onclick: () => run(null, async () => { await native('copy', { text: acc.address }); toast('Address copied.'); }) }, icon('copy')),
+        element('button', { class: 'icon-button', 'aria-label': `Share ${acc.name} address`, onclick: () => run(null, () => native('share', { text: acc.address })) }, icon('share')),
+        element('button', { class: 'icon-button', 'aria-label': `QR code for ${acc.name}`, onclick: () => showAddressQr(acc.name, acc.address) }, icon('scan'))));
+  };
+  const total = (w) => {
+    let sum = 0n, all = true;
+    for (const acc of w.accounts) { const k = acc.address === openAddress && state.chain?.balance ? state.chain.balance : saved(acc.address)?.balance; if (k == null) { all = false; continue; } try { sum += microNoid(k); } catch { all = false; } }
+    return element('div', { class: 'wallet-total' }, element('small', { text: `${w.name} · ${w.accounts.length} wallet${w.accounts.length === 1 ? '' : 's'}` }),
+      element('strong', { text: hideBalances ? '••••' : `${formatMicronoid(sum)} NOID` }), all ? '' : element('small', { class: 'card-note', text: 'Wallets not checked yet aren’t counted.' }));
+  };
+  const add = (w) => element('button', { class: 'primary-button', id: w === current ? 'accounts-add' : undefined, text: 'Add wallet under this key', onclick: () => call('accounts_add', { root: w.root }, (r) => { if (r.added_used) toast(`Found ${r.added_used} used wallet${r.added_used === 1 ? '' : 's'} from this key.`); }) });
+  const otherKey = (w) => element('details', { class: 'wallet-key', 'data-root': w.root }, element('summary', {}, element('strong', { text: w.name }), element('small', { text: ` · ${w.accounts.length} wallet${w.accounts.length === 1 ? '' : 's'}` })),
+    ...orderedAccounts(w).map(acc => card(w, acc)));
+  const others = roots.filter(w => w !== current && !w.hidden);
+  if (manage) return ['Organize wallets', [settingsBack('Your wallets', () => openSettingsPage('accounts')),
+    settingsSection('Master keys', ...roots.map(walletRow),
+      roots.length > 1 ? settingsRow({ icon: 'menu', title: 'Reorder wallets', id: 'accounts-reorder-wallets', onclick: reorderWallets }) : '',
+      element('p', { class: 'card-note', text: 'Use each wallet’s menu to rename, set a default, hide, or remove it. Reorder wallets lets you drag them into any order. Your default opens at the next unlock. Hiding changes only this list, not on-chain visibility.' }),
+      ''),
+    current ? settingsSection(`Wallets under ${current.name}`, ...orderedAccounts(current).map(accountRow),
+      current.accounts.length > 1 ? settingsRow({ icon: 'menu', title: 'Reorder accounts', id: 'accounts-reorder', onclick: reorderAccounts }) : '') : '',
+    current ? settingsSection('Find previously used accounts',
+      element('p', { class: 'card-note', text: 'Scanning sends 20 derived public addresses to NOID Scan, never your key. Explorer history is incomplete: an empty result does not prove an account is unused.' }),
+      element('button', { class: 'outline-button', id: 'accounts-scan', text: `Scan wallets ${scanFrom + 1}–${scanFrom + 20}`, onclick: () => call('accounts_scan', { root: current.root }, (r) => toast(r.scan_found ? `Found ${r.scan_found} used account${r.scan_found === 1 ? '' : 's'}.` : `No used accounts found in ${r.scan_range}.`)) })) : '',
+    element('p', { class: 'card-note', text: 'Chat keeps the same identity whichever wallet you choose.' })]];
+  return ['Your wallets', [settingsBack('Wallet', () => openSettingsPage('wallet')),
+    current ? total(current) : '',
+    current ? element('div', { class: 'wallet-cards', id: 'wallet-cards' }, ...orderedAccounts(current).map(acc => card(current, acc))) : '',
+    current ? add(current) : '',
+    element('p', { class: 'card-note', text: 'Add first looks for used wallets of this key (addresses only). A new one is made only if none are found.' }),
+    element('div', { class: 'charge-actions' },
+      element('button', { class: 'outline-button', id: 'accounts-import', text: 'Import key', onclick: () => separate('import') }),
+      element('button', { class: 'outline-button', id: 'accounts-create', text: 'New separate key', onclick: () => separate('create') })),
+    others.length ? settingsSection('Other master keys', ...others.map(otherKey)) : '',
+    settingsSection('',
+      state.watch_only ? '' : settingsRow({ icon: 'key', title: 'View master key backup', id: 'accounts-backup', onclick: () => { $('modal').close(); WalletSetup.open('backup'); } })),
+    settingsRow({ icon: 'menu', title: 'Organize and manage', id: 'accounts-manage', onclick: () => openSettingsPage('accountsmanage') })]];
+}
+
+/** Last verified balance per wallet address, kept on this phone only, so the Wallets page can show other wallets
+ *  as "saved" (iOS shows a light verified check; Android shows the last one this phone verified). */
+const WalletBalances = {
+  get(address) {
+    let mine = null; try { mine = JSON.parse(localStorage.getItem(`wallet-balance:${address}`) || 'null'); } catch { }
+    // iOS 233/237: the other wallets of this key, checked on this phone after the open one.
+    const other = state?.other_balances?.[address];
+    return other?.balance && (!mine || Number(other.height) >= Number(mine.height)) ? { balance: other.balance, height: other.height } : mine;
+  },
+  save() {
+    const address = state?.profile?.address, c = state?.chain;
+    if (!address || !c?.balance || !(c.balance_height || c.height)) return;
+    const height = Number(c.balance_height || c.height), old = this.get(address);
+    if (old && Number(old.height) > height) return;
+    if (old && old.balance === c.balance && Number(old.height) === height) return;
+    try { localStorage.setItem(`wallet-balance:${address}`, JSON.stringify({ balance: c.balance, height })); } catch { }
+  },
+};
+function showAddressQr(name, address) {
+  const box = element('div', { class: 'qr', id: 'wallet-qr' });
+  if (window.qrcode) { const code = qrcode(0, 'M'); code.addData(address); code.make(); box.innerHTML = code.createSvgTag({ cellSize: 4, margin: 3, scalable: true }); }
+  modal(name, [box, element('p', { class: 'mono card-note', text: address }),
+    element('button', { class: 'outline-button', text: 'Back', onclick: () => openSettingsPage('accounts') })], 'WALLET');
+}
+function codeLabel(kind) { return kind === 'four' ? '4-digit PIN' : kind === 'password' ? 'password' : '6-digit PIN'; }
+function confirmEraseOnTen() {
+  modal('Enable local-key erase?', [element('p', { text: 'The tenth confirmed wrong app PIN/password entry deletes the local wallet key on this phone. This cannot be undone without the original master key. Anyone holding the phone can deliberately trigger it. Fingerprint and phone-PIN failures do not count.' }),
+    element('button', { class: 'primary-button danger-fill', id: 'erase-ten-confirm', text: 'Enable erase after 10 wrong entries', onclick: () => run(null, async () => { state = await native('app_code_erase', { enabled: true }); render(); openSettingsPage('wallet'); }) }),
+    element('button', { class: 'outline-button', text: 'Keep it off', onclick: () => openSettingsPage('wallet') })], 'APP LOCK');
+}
+/** iOS AppCodeSetupView: an app PIN or password, separate from the phone's screen lock. Required once a wallet exists, as on iOS. */
+const AppCodeSetup = (() => {
+  let kind = 'six', first = '', confirming = false, required = false, view = null;
+  const PREDICTABLE = ['1234', '4321', '0123', '9876', '123456', '654321', '012345', '987654', '1212', '121212'];
+  const digits = () => kind === 'four' ? 4 : kind === 'six' ? 6 : 0;
+  function check(code) {
+    const n = digits();
+    if (n) { if (!new RegExp(`^[0-9]{${n}}$`).test(code)) throw new Error(`Enter exactly ${n} digits.`); if (new Set(code).size < 2 || PREDICTABLE.includes(code)) throw new Error('Choose a less predictable PIN.'); }
+    else if (code.length < 12 || code.length > 128 || !code.trim()) throw new Error('Use a password of 12–128 characters.');
+  }
+  function paint(errorText = '') {
+    const input = element('input', { id: 'app-code-input', type: 'password', autocomplete: 'off', 'aria-label': kind === 'password' ? 'Password' : 'PIN', inputmode: digits() ? 'numeric' : 'text', maxlength: digits() ? String(digits()) : '128', placeholder: digits() ? '•'.repeat(digits()) : 'Password' });
+    const go = element('button', { class: 'primary-button', id: 'app-code-continue', text: confirming ? 'Save app lock' : 'Continue', onclick: () => advance(input) });
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') advance(input); });
+    const kinds = element('div', { class: 'app-code-kinds', role: 'group', 'aria-label': 'App lock type' }, ...[['six', '6-digit PIN'], ['four', '4-digit PIN'], ['password', 'Password']].map(([k, label]) =>
+      element('button', { class: kind === k ? 'active' : '', 'aria-pressed': String(kind === k), text: label, onclick: () => { kind = k; first = ''; confirming = false; paint(); } })));
+    view.replaceChildren(element('div', { class: 'app-code-card' },
+      element('img', { class: 'app-code-logo', src: 'brand.svg', alt: '' }),
+      element('h1', { text: confirming ? 'Confirm your code.' : 'Make it personal.' }),
+      element('p', { class: 'app-code-sub', text: confirming ? 'Enter the same code again.' : 'Create an app lock. This is separate from your phone’s screen lock.' }),
+      errorText ? element('p', { class: 'app-code-error', role: 'alert', text: errorText }) : '',
+      confirming ? '' : kinds,
+      !confirming && kind === 'four' ? element('p', { class: 'card-note', text: 'A 4-digit PIN is easier to guess. Six digits is recommended.' }) : '',
+      !confirming && kind === 'password' ? element('p', { class: 'card-note', text: 'Use 12–128 characters. This is not your wallet master key.' }) : '',
+      input, go,
+      confirming ? element('button', { class: 'text-button', text: 'Start again', onclick: () => { first = ''; confirming = false; paint(); } }) : '',
+      required ? '' : element('button', { class: 'text-button', id: 'app-code-cancel', text: 'Cancel', onclick: close }),
+      element('p', { class: 'card-note', text: 'Local to this phone. Ten incorrect attempts require a reset with your phone’s screen lock; funds are never erased unless you turn on local key erase.' })));
+    setTimeout(() => input.focus(), 50);
+  }
+  async function advance(input) {
+    const code = input.value; input.value = '';
+    try {
+      check(code);
+      if (!confirming) { first = code; confirming = true; paint(); return; }
+      if (code !== first) throw new Error('The codes did not match. Enter the same code again to confirm.');
+      const saved = first; first = '';
+      const firstSetup = !state.app_code?.set;
+      $('app-code-continue').disabled = true; $('app-code-continue').textContent = 'Saving…';
+      if (firstSetup) offerPending(true);
+      try { state = await native('app_code_set', { kind, code: saved }); }
+      catch (failed) { first = saved; if (firstSetup) offerPending(false); throw failed; }
+      close(); render(); toast('App lock saved.'); offerUnlock();
+    } catch (error) { paint(explainError(error.message)); }
+  }
+  function open(isRequired) {
+    required = !!isRequired; kind = 'six'; first = ''; confirming = false;
+    if (!view) { view = element('section', { id: 'app-code-setup', class: 'app-code-setup', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'App lock' }); document.body.append(view); }
+    try { $('modal').open && $('modal').close(); } catch { }
+    view.hidden = false; paint();
+  }
+  function close() { first = ''; confirming = false; if (view) { view.hidden = true; view.replaceChildren(); } }
+  // iOS 201: right after a new or restored wallet gets its app code, offer the phone's own unlock once.
+  // The offer is remembered until answered, so it still shows if the app closes in between.
+  const OFFER = 'biometricOfferPending.v1';
+  function offerPending(on) { try { on ? localStorage.setItem(OFFER, '1') : localStorage.removeItem(OFFER); } catch { } }
+  function offerUnlock() {
+    let pending = false; try { pending = localStorage.getItem(OFFER) === '1'; } catch { }
+    if (!pending || !state?.app_code?.set || state.locked) return;
+    const security = state.security || {};
+    if (!security.available || security.enabled) { offerPending(false); return; }
+    if ($('modal').open) return;
+    offerPending(false); // one time: closing the sheet any way counts as Not now
+    const yes = element('button', { class: 'primary-button', id: 'unlock-offer-yes', text: 'Use fingerprint or screen lock', onclick: () => run(yes, async () => {
+      state = await native('app_lock', { enabled: true }); $('modal').close(); render();
+    }) });
+    modal('Unlock with fingerprint or screen lock?', [element('p', { text: 'Open your wallet with your fingerprint or phone screen lock instead of typing your app code. You can change this anytime in Settings → Wallet.' }),
+      yes, element('button', { class: 'outline-button', id: 'unlock-offer-no', text: 'Not now', onclick: () => { offerPending(false); $('modal').close(); } })], 'APP LOCK');
+  }
+  /** Like iOS: once a wallet exists on this phone, an app code must be set before the wallet opens. */
+  function enforce() {
+    const needed = !!state?.app_code && !state.app_code.set && !!state.profile && !state.watch_only && !state.locked && !WalletSetup.active();
+    if (needed && (!view || view.hidden)) open(true);
+    else if (!needed && required && view && !view.hidden) close();
+    else if (!needed && (!view || view.hidden)) offerUnlock();
+  }
+  // Leaving the app clears anything typed, like iOS.
+  document.addEventListener('visibilitychange', () => { if (document.hidden && view && !view.hidden) { first = ''; confirming = false; paint(); } });
+  return { open, close, enforce, active: () => !!view && !view.hidden };
+})();
+const AUTO_LOCK = [[0, 'Off while app is open'], [30, '30 seconds'], [60, '1 minute'], [300, '5 minutes'], [900, '15 minutes']];
+function autoLockLabel(seconds) { return (AUTO_LOCK.find(([s]) => s === seconds) || [, `${seconds} seconds`])[1]; }
+function settingsAutoLock() {
+  const current = state.auto_lock_seconds ?? 60;
+  return ['Auto-lock', [settingsBack('Wallet', () => openSettingsPage('wallet')), settingsHero('clock', 'Auto-lock', ''),
+    settingsSection('Inactivity period', ...AUTO_LOCK.map(([seconds, title]) => settingsRow({ icon: 'clock', title, check: seconds === current, id: `auto-lock-${seconds}`,
+      onclick: () => run(null, async () => { state = await native('auto_lock', { seconds }); render(); refreshSettings(); }) }))),
+    element('p', { class: 'card-note', text: 'Off keeps the wallet open until you lock it or leave the app; it locks as soon as the app leaves the screen. Other periods include time away from the app.' })]];
+}
+/** Watch-only: change the watched address (iOS "Watch-only address"). Watching never enables sending. */
+function watchAddressEditor() {
+  const input = element('input', { id: 'watch-address-input', value: state.watch_address || '', autocapitalize: 'off', autocomplete: 'off', spellcheck: 'false', placeholder: 'o1…', 'aria-label': 'Watched address' });
+  const save = element('button', { class: 'outline-button', text: 'Change watched address', id: 'watch-address-save', onclick: () => run(save, async () => {
+    state = await native('watch_start', { address: input.value.trim() }); render(); toast('Now watching this address.'); refreshSettings();
+  }) });
+  return element('div', { class: 'watch-address-editor' }, input, save, element('p', { class: 'card-note', text: 'Watch-only never enables sending. Create or import a wallet to use local signing.' }));
+}
+/** Send screen layout (iOS SendLayout): Standard or Quick. Both use the same review and confirmation. */
+function sendLayoutRow() {
+  let value = 'quick'; try { value = localStorage.getItem('send.layout.v2') === 'standard' ? 'standard' : 'quick'; } catch { }
+  const select = element('select', { class: 'avatar-select', id: 'send-layout', 'aria-label': 'Preferred layout' }, element('option', { value: 'standard', text: 'Standard Send' }), element('option', { value: 'quick', text: 'Quick Send' }));
+  select.value = value; select.addEventListener('change', () => { try { localStorage.setItem('send.layout.v2', select.value); } catch { } });
+  return element('label', { class: 'settings-line icon-row avatar-option' }, settingsIcon('send'), element('span', { class: 'row-text' }, element('strong', { text: 'Preferred layout' }), element('small', { text: 'Both layouts use the same review and confirmation.' })), select);
+}
+function settingsAppearance() {
+  const current = state.settings?.theme || 'system';
+  // Tapping a look applies it at once; the page stays open and redraws in the new look.
+  const looks = SETTINGS_LOOKS.map(([value, title, detail, name]) => settingsRow({ icon: name, title, detail, check: value === current, id: `look-${value}`,
+    onclick: () => run(null, async () => { if ((state.settings?.theme || 'system') === value) return; state = await native('theme', { value }); render(); refreshSettings(); }) }));
+  const mining = typeof MiningUI !== 'undefined';
+  // Order (update 194 §2): header card, Main tabs, the looks, then Balances.
+  return ['Appearance', [settingsBack(), settingsHero('palette', 'Appearance', 'Looks only. Everything works the same in every look.'),
+    (mining || typeof GiftCardsUI !== 'undefined') ? settingsSection('Main tabs',
+      mining ? settingsRow({ icon: 'mining', title: 'Mining tab', detail: 'Show Mining in the tab bar to check and start or stop your own mining computers. This phone never mines.',
+        control: settingsToggle('Mining tab', MiningUI.tabOn(), async () => { const on = !MiningUI.tabOn(); MiningUI.setTab(on); if (!on && tab === 'mining') selectTab('wallet'); }) }) : '',
+      typeof GiftCardsUI !== 'undefined' ? settingsRow({ icon: 'gift', title: 'Gift Cards tab', id: 'giftcards-tab-row', detail: 'Show Gift Cards in the tab bar: make gift cards and paper wallets, check merch cards and claim.',
+        control: settingsToggle('Gift Cards tab', GiftCardsUI.tabOn(), async () => { const on = !GiftCardsUI.tabOn(); GiftCardsUI.setTab(on); if (!on && tab === 'giftcards') selectTab('wallet'); }) }) : '') : '',
+    settingsSection('Look', ...looks),
+    settingsSection('Balances',
+      settingsRow({ icon: 'eye-off', title: 'Hide balances', detail: 'Shows dots instead of amounts on Home and on your watch.',
+        control: settingsToggle('Hide balances', hideBalances, async () => { const next = !hideBalances; await native('watch_settings_set', { hide_balances: next }); hideBalances = next; }) }))]];
+}
+
+function settingsAbout() {
+  return ['About', [settingsBack(), settingsHero('info', 'About', ''),
+    settingsSection('This app', element('div', { class: 'settings-line icon-row' }, settingsIcon('cube'), element('span', { class: 'row-text' }, element('strong', { text: 'Version' })), element('span', { class: 'row-value', text: state.app_version || '—' }))),
+    settingsSection('Privacy and help',
+      settingsRow({ icon: 'shield', title: 'Privacy', detail: 'What stays on this phone and what the network sees', onclick: showPrivacy }),
+      settingsRow({ icon: 'flag', title: 'Crash reports', detail: 'Review and share saved crash details', onclick: showCrashReports }),
+      settingsRow({ icon: 'layers', title: 'Open-source licenses', onclick: () => run(null, () => native('open_link', { url: 'https://github.com/ignotusnemo/paramo1d' })) }))]];
+}
+
+/** More (Home), iOS 51/247 #63: ordered by use, no header card. Get paid (Android, both editions) follows Claim a gift card,
+ *  as on the internal iOS app. */
+function showHomeMore() {
+  const go = (work) => () => { $('modal').close(); work(); };
+  const watch = !!state?.watch_only;
+  modal('More', [settingsSection('',
+    settingsRow({ icon: 'history', title: 'Activity', id: 'more-activity', onclick: showHistory }),
+    watch || !state?.accounts ? '' : settingsRow({ icon: 'wallet', title: 'Your wallets', id: 'more-wallets', onclick: () => openSettingsPage('accounts') }),
+    watch ? '' : settingsRow({ icon: 'layers', title: 'Combine coins', id: 'more-combine', onclick: go(showCombineCoins) }),
+    settingsRow({ icon: 'book', title: 'Address book', id: 'more-address-book', onclick: () => AddressBook.show() }),
+    watch ? '' : settingsRow({ icon: 'users', title: 'Connected contacts', id: 'more-connected', onclick: () => showConnectedContacts() }),
+    typeof GiftCardsUI === 'undefined' || watch ? '' : settingsRow({ icon: 'gift', title: 'Gift cards', id: 'more-giftcards', onclick: go(() => selectTab('giftcards')) }),
+    watch ? '' : settingsRow({ icon: 'download', title: 'Claim a gift card', id: 'more-gift', onclick: () => Payments.showGift() }),
+    settingsRow({ icon: 'receive', title: 'Get paid', id: 'more-get-paid', onclick: () => Payments.open() }),
+    settingsRow({ icon: 'photo', title: 'NFT gallery', id: 'more-gallery', onclick: () => showNftGallery() }),
+    watch ? '' : settingsRow({ icon: 'users', title: 'A contact’s NFTs', id: 'more-contact-nfts', onclick: () => showContactNfts() }),
+    settingsRow({ icon: 'settings', title: 'Settings', id: 'more-settings', onclick: go(showSettings) }))], 'WALLET');
+}
+
+/** Conversation options: the same icon rows; destructive rows are red. */
+function showChatOptions(scope = chat) {
+  if (!scope) return;
+  const peer = scope.startsWith('d:') ? contact(scope.slice(2)) : null;
+  const rows = [];
+  if (peer) rows.push(settingsRow({ icon: 'users', title: 'View contact', onclick: () => showContact(peer) }));
+  const keys = [...document.querySelectorAll('#conversation-list [data-chat-key]')].map(n => n.dataset.chatKey).filter((k, i, a) => a.indexOf(k) === i);
+  if (keys.length > 1 && keys.includes(scope)) rows.push(settingsRow({ icon: 'up', title: 'Move to top', onclick: () => run(null, async () => { await ChatSafety.move(keys, scope, -keys.length); $('modal').close(); }) }));
+  rows.push(settingsRow({ icon: 'person', title: peer ? 'Share my selected avatar' : 'Share my selected avatar publicly', onclick: () => Avatars.share(scope), id: 'share-avatar' }));
+  rows.push(settingsRow({ icon: 'layers', title: 'Manage chat storage', onclick: () => void ChatStorageUI.open() }), settingsRow({ icon: 'block', title: 'Blocked contacts', onclick: () => ChatSafety.blockedList() }));
+  const danger = [settingsRow({ icon: 'trash', title: 'Clear history', danger: true, onclick: () => void ChatStorageUI.open(scope) })];
+  if (peer) {
+    const blocked = ChatSafety.isBlocked(peer.id);
+    danger.push(settingsRow({ icon: 'block', title: blocked ? 'Unblock contact' : 'Block contact', danger: !blocked, onclick: (event) => run(event.currentTarget, async () => { blocked ? await ChatSafety.unblock(peer.id) : await ChatSafety.block(peer.id); $('modal').close(); toast(blocked ? 'Contact unblocked.' : 'Contact blocked on this device. No report was sent.'); }) }));
+    danger.push(settingsRow({ icon: 'trash', title: 'Delete chat', danger: true, onclick: () => showDeleteConversation(scope) }));
+  }
+  modal(peer?.name || 'Community', [settingsSection('Conversation', ...rows), settingsSection('', ...danger)], 'CHAT OPTIONS');
+}

@@ -1,0 +1,50 @@
+/* Gift Cards tab (both editions). The card faces and the design picker are in gift-themes.css. */
+.gc-page{display:flex;flex-direction:column;gap:14px;max-width:620px;margin:0 auto;padding:4px 0 24px}
+.gc-page .page-title{margin:0}
+.gc-sections{display:grid;grid-template-columns:repeat(3,1fr)}
+.gc-sections button{min-width:0;font-size:13px;padding-left:4px;padding-right:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.gc-section{display:flex;flex-direction:column;gap:12px}
+.gc-section .card{padding:14px;border:1px solid var(--line);border-radius:16px;background:var(--surface)}
+.eyebrow.mint{color:var(--mint)}.eyebrow.orange{color:#ff9b36}
+.gc-preview{display:flex;justify-content:center}
+.gc-code-box{display:flex;flex-direction:column;gap:8px}
+.gc-code{font-size:24px;letter-spacing:1px;user-select:text}
+.gc-check{display:flex;align-items:center;gap:10px;font-weight:600}
+.gc-check input{width:22px;height:22px;accent-color:var(--mint)}
+.gc-steps p{margin:8px 0 0;font-size:13px}
+.gc-step-n{color:var(--mint);display:inline-block;width:18px}
+.gc-list{display:flex;flex-direction:column;gap:8px}
+.gc-row{display:flex;align-items:center;gap:12px;padding:10px!important}
+.gc-row-text{flex:1;min-width:0;display:flex;flex-direction:column}
+.gc-row-text small{color:var(--muted)}
+.gc-network{margin:0;padding:12px;border-radius:12px;font-weight:600;font-size:13px;background:color-mix(in srgb,var(--mint) 16%,transparent)}
+.gc-network.online{background:rgba(255,155,54,.16)}
+.pw-sides{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px}
+.pw-public,.pw-private{display:flex;flex-direction:column;align-items:center;gap:8px;text-align:center}
+.pw-private{border:1.5px dashed #ff9b36!important}
+.pw-sides .qr{background:#fff;padding:8px;border-radius:10px;width:170px;height:170px}
+.pw-sides .qr svg{width:100%;height:100%}
+.pw-secret{font-size:12px;word-break:break-all;user-select:text}
+.gc-test-result{font-weight:700}
+.gc-merch-result{font:800 24px var(--sans)}
+/* Fields in the tab look like the app's dialog fields */
+.gc-section label{display:block;font:11px var(--mono);margin:6px 0 0;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
+.gc-section label input:not([type=checkbox]),.gc-section label textarea{display:block;width:100%;border:1px solid var(--ink);background:var(--surface);color:var(--ink);border-radius:var(--radius-md);padding:14px 12px;margin-top:8px;font:15px var(--sans);min-height:44px;text-transform:none;letter-spacing:0}
+.gc-section label textarea{min-height:84px;resize:vertical;font:12px/1.5 var(--code,monospace)}
+.gc-section label.gc-check{font:600 15px var(--sans);text-transform:none;letter-spacing:0;color:var(--ink);margin:6px 0}
+.gc-sections button{white-space:normal;line-height:1.15;font-size:12.5px;min-height:40px}
+.gc-section #merch-code{font-family:var(--code,monospace);text-transform:uppercase}
+.gc-fold{display:flex;justify-content:space-between;align-items:center;width:100%;background:none;border:0;padding:0;color:var(--mint);font:600 15px var(--sans);text-align:left}
+.gc-fold::after{content:"⌄";font-size:18px;transition:transform .2s}.gc-fold[aria-expanded=true]::after{transform:rotate(180deg)}
+.gc-merch{display:flex;flex-direction:column;gap:8px;margin-top:6px}
+.gc-mode{display:grid;grid-template-columns:1fr 1fr}
+.gc-mode-note.orange{color:#ff9b36}
+.gc-unit-row{display:flex;gap:10px;align-items:flex-end}.gc-unit-row label{flex:1}
+.gc-unit{display:grid;grid-template-columns:1fr 1fr;width:130px;flex:none}
+.gc-row{flex-wrap:wrap;row-gap:4px}.gc-row-text{flex:1 1 120px}
+.gc-row-text strong,.gc-row-text small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.gc-row .text-button{padding:6px 4px;min-height:36px}
+/* iOS 225: funding state, Add NOID */
+.gc-fund-state{display:flex;flex-direction:column;gap:6px;margin:10px 0}
+.gc-fund-state .eyebrow.orange,.gc-unfunded .orange{color:var(--orange,#f59e0b)}
+.gc-unfunded{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}

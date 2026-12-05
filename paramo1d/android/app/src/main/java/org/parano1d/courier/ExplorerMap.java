@@ -1,0 +1,44 @@
+package org.parano1d.courier;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+/**
+ * Turns the Parano1d World node's address answer (parano1dworld.com/api/explorer/address) into NOID Scan's shape
+ * (address, balance_micronoid, activity.total, activity.transactions), the same as iOS 218. Rows with anything
+ * unexpected are dropped; a wrong address or a malformed answer gives null, so NOID Scan is asked instead.
+ */
+final class ExplorerMap {
+    private ExplorerMap() { }
+
+    static JSONObject fromOwnExplorer(JSONObject body, String address) throws Exception {
+        if (body == null || !body.optBoolean("ok") || !address.equals(body.optString("address"))) return null;
+        JSONArray history = body.optJSONArray("history");
+        if (history == null) return null;
+        JSONArray rows = new JSONArray();
+        for (int i = 0; i < history.length(); i++) {
+            JSONObject h = history.optJSONObject(i);
+            if (h == null) continue;
+            String id = h.optString("txid"), received = digits(h.opt("receivedMicro")), spent = digits(h.opt("spentMicro"));
+            Object height = h.opt("height");
+            if (!id.matches("[0-9a-f]{64}") || !(height instanceof Number) || ((Number) height).longValue() < 0 || received == null || spent == null) continue;
+            JSONObject row = new JSONObject().put("txid", id).put("height", ((Number) height).longValue())
+                .put("address_received_micronoid", received).put("address_spent_micronoid", spent).put("coinbase", h.optBoolean("coinbase"));
+            Object t = h.opt("timestamp");
+            if (t instanceof Number && ((Number) t).doubleValue() > 0) row.put("timestamp", ((Number) t).doubleValue());
+            rows.put(row);
+        }
+        Object total = body.opt("total");
+        JSONObject out = new JSONObject().put("address", address).put("source", "Parano1d World node")
+            .put("activity", new JSONObject().put("total", total instanceof Number ? ((Number) total).intValue() : rows.length()).put("transactions", rows));
+        String balance = digits(body.opt("balanceMicro"));
+        if (balance != null) out.put("balance_micronoid", balance);
+        return out;
+    }
+    private static String digits(Object v) {
+        if (v instanceof String) { String s = (String) v; return s.matches("[0-9]{1,20}") ? s : null; }
+        if (v instanceof Integer || v instanceof Long) { long n = ((Number) v).longValue(); return n >= 0 ? Long.toString(n) : null; }
+        if (v instanceof Double) { double d = (Double) v; return d >= 0 && d == Math.rint(d) && d < 9e15 ? Long.toString((long) d) : null; }
+        return null;
+    }
+}

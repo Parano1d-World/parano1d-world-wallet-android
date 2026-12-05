@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_balance_label">NOID balance</string>
+    <string name="widget_balance_description">Your last verified NOID balance. Hidden when Hide balances is on.</string>
+    <string name="widget_mining_label">Mining computers</string>
+    <string name="widget_mining_description">Mining, Idle or Offline for your paired computers. This phone never mines.</string>
+    <style name="WidgetRigName">
+        <item name="android:layout_width">match_parent</item><item name="android:layout_height">wrap_content</item>
+        <item name="android:textSize">13sp</item><item name="android:textStyle">bold</item><item name="android:maxLines">1</item><item name="android:ellipsize">end</item>
+    </style>
+    <style name="WidgetRigState">
+        <item name="android:layout_width">match_parent</item><item name="android:layout_height">wrap_content</item>
+        <item name="android:textSize">12sp</item><item name="android:maxLines">1</item><item name="android:ellipsize">end</item><item name="android:layout_marginBottom">4dp</item>
+    </style>
+</resources>

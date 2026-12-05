@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android Auto mining screen (IoT car app). Merged only into builds made with PARANO1D_ANDROID_AUTO=1. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
+    <application>
+        <meta-data android:name="com.google.android.gms.car.application" android:resource="@xml/automotive_app_desc"/>
+        <meta-data android:name="androidx.car.app.minCarApiLevel" android:value="1"/>
+        <service android:name="org.parano1d.courier.CarMiningService" android:exported="true"
+            android:label="@string/car_mining_label" android:icon="@mipmap/ic_launcher">
+            <intent-filter>
+                <action android:name="androidx.car.app.CarAppService"/>
+                <category android:name="androidx.car.app.category.IOT"/>
+            </intent-filter>
+        </service>
+        <!-- Same foreground-service types as the main manifest, repeated so lint sees them when it reads this file. -->
+        <service android:name="org.parano1d.courier.DeliveryService" android:foregroundServiceType="remoteMessaging" tools:node="merge"/>
+        <service android:name="org.parano1d.courier.NearbyService" android:foregroundServiceType="connectedDevice" tools:node="merge"/>
+        <provider android:name="org.parano1d.courier.CarLinkProvider" android:authorities="${applicationId}.carlink" android:exported="false"/>
+        <receiver android:name="org.parano1d.courier.CarMessageReceiver" android:exported="false"/>
+    </application>
+</manifest>
