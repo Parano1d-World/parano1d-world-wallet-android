@@ -4,6 +4,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const microNoidText = (v) => String(v).replace(/,/g, '').replace(/\.?0+$/, '') || '0';
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const { bridge, server, output } = require('./ui.test.cjs');
 
@@ -48,6 +49,14 @@ async function extras(page) {
       if (request.op === 'book_save') { window.testBook.entries = window.testBook.entries.filter(e => e.address !== request.address).concat([{ address: request.address, name: request.name, favorite: request.favorite, icon: request.icon, category: request.category, contact_id: request.contact_id }]); return reply(window.testBook); }
       if (request.op === 'book_remove') { window.testBook.entries = window.testBook.entries.filter(e => e.address !== request.address); return reply(window.testBook); }
       if (request.op === 'category_save') { window.testBook.categories.push({ name: request.name, icon: request.icon }); return reply(window.testBook); }
+      // iOS 61 cold wallet: the native side owns every rule; this mock only keeps the role and what the screens draw.
+      if (request.op.startsWith('cold_')) {
+        s.cold = { ...(window.testCold || {}), ...(s.cold || {}) };
+        if (request.op === 'cold_role') { if (request.role === 'signer' && !s.cold.offline) return fail('Turn on Airplane mode first.'); s.cold.role = request.role; }
+        if (request.op === 'cold_cancel') { delete s.cold.review; delete s.cold.answer; delete s.cold.pending; }
+        if (request.op === 'cold_scan') return reply({});
+        return view();
+      }
       if (request.op === 'assets') return reply(window.testAssets);
       if (request.op === 'asset_media') return reply({ name: request.hash === 'col-a' ? 'Pixel Guards' : request.hash === 'col-b' ? 'Ocean Cats' : `Item ${request.hash}`, thumbnail: 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="#3a7"/></svg>') });
       if (request.op === 'contact_holdings') return reply({ height: 1995, items: [{ type: 'nft', collection_id: 'b'.repeat(64), serial: '42', owner: request.address, metadata_hash: 'm42' }], collections: [{ collection_id: 'b'.repeat(64), metadata_hash: 'col-b' }] });
@@ -277,7 +286,26 @@ const calls = (page, op) => page.evaluate((o) => testCalls.filter(c => c.op === 
     await page.evaluate(() => openSettingsPage('wallet'));
     await page.locator('#accounts-row').click();
     assert.match(await modalText(page), /Main wallet · 1 wallet[\s\S]*Account 1[\s\S]*Add wallet under this key[\s\S]*Import key[\s\S]*New separate key[\s\S]*View master key backup[\s\S]*Organize and manage/i);
-    assert.match(await page.locator('.wallet-card.open').innerText(), /OPEN[\s\S]*NOID[\s\S]*Verified · block/);
+    // iOS 59–61: the open wallet has an unsettled payment in this fixture, so its card reads "After sending · block N".
+    assert.match(await page.locator('.wallet-card.open').innerText(), /OPEN[\s\S]*NOID[\s\S]*After sending · block/);
+    // Handoff 59/255 test case: w1 56.207196 @371,038, w2 50 @371,036 with 50 pending from w2 → w2 0, total 56.207196.
+    const totals = await page.evaluate(() => {
+      const saved = JSON.parse(JSON.stringify(state)); const w1 = state.profile.address, w2 = 'o1fixture-wallet-two';
+      state.prepared_payments = [{ txid: 'cd'.repeat(32), from: w2, to: w1, amount: '50.000000', fee: '0.000000', submitted: true }];
+      const a = WalletBalances.afterSending(w2, { balance: '50.000000', height: 371036 });
+      const b = WalletBalances.afterSending(w1, { balance: '56.207196', height: 371038 });
+      state.prepared_payments[0].indexed_height = 371036; // its block is at or below the shown height: already counted
+      const c = WalletBalances.afterSending(w2, { balance: '0.000000', height: 371040 });
+      state.prepared_payments[0].indexed_height = 371039; // settled above the shown height: stays deducted
+      const d = WalletBalances.afterSending(w2, { balance: '50.000000', height: 371036 });
+      state = saved;
+      return { a, b, c, d, total: formatMicronoid(microNoid(a.balance) + microNoid(b.balance)) };
+    });
+    assert.equal(microNoidText(totals.a.balance), '0'); assert.equal(totals.a.after_sending, true);
+    assert.equal(totals.b.balance, '56.207196'); assert.equal(totals.b.after_sending, undefined);
+    assert.equal(totals.c.after_sending, undefined);
+    assert.equal(microNoidText(totals.d.balance), '0');
+    assert.equal(microNoidText(totals.total), '56.207196');
     assert.equal(await page.locator('.wallet-card.open .wallet-card-address .icon-button').count(), 3, 'copy, share and QR');
     await shot(page, 'accounts');
     await page.locator('#accounts-add').click();
@@ -859,6 +887,71 @@ const calls = (page, op) => page.evaluate((o) => testCalls.filter(c => c.op === 
       // Receive notes.
       await pg.evaluate(() => { $('modal').close(); $('receive-button').click(); });
       assert.match(await pg.locator('#modal-content').innerText(), /Check the full address before sharing it\.[\s\S]*Only your public address is shared\. Your key stays on this phone\./);
+      await pg.close();
+    }
+
+    {
+      // iOS 59–61 on Android: hidden assets, unread counts on the switch, cold wallet screens, own-post menu, low memory.
+      const pg = await open(browser, 'internal', errors, () => { try { localStorage.clear(); } catch { } });
+      await pg.evaluate(() => selectTab('nfts'));
+      await pg.waitForFunction(() => document.querySelectorAll('#nft-view .nft-tile').length === 3);
+      await pg.locator('#nft-view .nft-tile').first().dispatchEvent('contextmenu');
+      await pg.locator('#hide-asset').click();
+      await pg.waitForFunction(() => document.querySelectorAll('#nft-view .nft-tile').length === 2);
+      await pg.evaluate(() => { openSettingsPage('nfts'); });
+      assert.match(await modalText(pg), /Hidden assets[\s\S]*1 hidden/);
+      await pg.locator('#hidden-assets-row').click();
+      assert.match(await modalText(pg), /Show[\s\S]*still count as held[\s\S]*chosen in Send/);
+      await pg.locator('#hidden-show-all').click();
+      await pg.waitForFunction(() => document.querySelectorAll('#nft-view .nft-tile').length === 3);
+      // A hidden collection also hides NFTs from it that arrive later.
+      await pg.evaluate(() => { HiddenAssets.hide('collection', 'a'.repeat(64), 'Pixel Guards'); testAssets.holdings.items.push({ type: 'nft', collection_id: 'a'.repeat(64), serial: '9', owner: state.profile.address, metadata_hash: 'm9' }); assetState.data = null; $('modal').close(); loadAssets(); });
+      await pg.waitForFunction(() => document.querySelectorAll('#nft-view .nft-tile').length === 1);
+      assert.equal(await pg.evaluate(() => assetView().nfts.length), 4, 'hidden NFTs still count as held');
+      await pg.evaluate(() => HiddenAssets.showAll());
+      checks.push('iOS 59 hide tokens/NFTs/collections: long-press Hide, Settings › NFTs › Hidden assets with Show all, later NFTs of a hidden collection stay hidden, still held');
+
+      await pg.evaluate(() => {
+        localStorage.setItem('public-seen-ms', String(Date.now() - 60000));
+        const v = JSON.parse(JSON.stringify(state)); const other = { id: '33'.repeat(32), name: 'Riley', box_key: 'cc'.repeat(32) };
+        for (let i = 0; i < 3; i++) v.messages.push({ id: `new-${i}`, chat: 'g:parano1d', sender: other, message: { type: 'text', text: `post ${i}` }, created_ms: Date.now() - i, status: 'received' });
+        paramo1dUpdate(v); selectTab('direct');
+      });
+      assert.equal(await pg.locator('.chat-switch [data-chat="groups"] .tab-unread').first().innerText(), '3');
+      await pg.evaluate(() => selectTab('groups'));
+      assert.equal(await pg.locator('.chat-switch [data-chat="groups"] .tab-unread').count(), 0, 'opening the room resets it');
+      await pg.evaluate(() => selectTab('direct'));
+      assert.equal(await pg.locator('.chat-switch [data-chat="groups"] .tab-unread').count(), 0);
+      checks.push('iOS 60 unread counts: new #parano1d posts on the switch and Chat tab, reset when the room is opened');
+
+      // Own posts: no Report, Hide or Block; the block function refuses yourself too.
+      const selfBlock = await pg.evaluate(async () => { try { await ChatSafety.block(state.profile.id); return 'blocked'; } catch (e) { return e.message; } });
+      assert.match(selfBlock, /can’t block yourself/);
+      checks.push('iOS 61 public room: you can’t block yourself');
+
+      await pg.evaluate(() => { window.testCold = { offline: false, network: true, bluetooth: 'on' }; ColdWalletUI.show(); });
+      await pg.waitForSelector('#cold-be-signer');
+      assert.equal(await pg.locator('#cold-be-signer').isDisabled(), true, 'an online phone can’t become the signer');
+      assert.match(await modalText(pg), /Airplane mode on, Wi-Fi and Bluetooth off/);
+      await pg.locator('#cold-be-watcher').click();
+      await pg.waitForSelector('#cold-scan-address');
+      await pg.evaluate(() => { const v = JSON.parse(JSON.stringify(state)); v.cold = { role: 'watch', watched: 'o1coldfixture', balance: { amount: '12.5', height: 371040 },
+        pending: { frames: ['P1C1/0a1b2c3d/0/2/AAAA', 'P1C1/0a1b2c3d/1/2/BBBB'], to: 'o1recipientfixture', amount: '1000000', fee: '1000', through: 371100 } }; paramo1dUpdate(v); });
+      await pg.waitForSelector('#cold-scan-signed');
+      assert.match(await modalText(pg), /12\.5 NOID[\s\S]*Scan this with the cold phone[\s\S]*Scan the cold phone’s answer/i);
+      assert.ok(await pg.locator('#modal-content svg').count() >= 1, 'the request code is drawn');
+      await pg.evaluate(() => { const v = JSON.parse(JSON.stringify(state)); v.cold = { role: 'signer', offline: false, backed_up: true, review: { to: 'o1recipientfixture', amount_micronoid: '1000000', fee_micronoid: '1000' } }; paramo1dUpdate(v); });
+      await pg.waitForSelector('#cold-approve');
+      assert.equal(await pg.locator('#cold-approve').isDisabled(), true, 'never signs while online');
+      await pg.evaluate(() => { const v = JSON.parse(JSON.stringify(state)); v.cold.offline = true; paramo1dUpdate(v); });
+      await pg.waitForFunction(() => document.querySelector('#cold-approve') && !document.querySelector('#cold-approve').disabled);
+      await shot(pg, 'cold-signer');
+      await pg.evaluate(() => $('modal').close());
+      checks.push('iOS 61 cold wallet: signer only offline, watcher shows balance and the looping request code, Approve stays off until offline');
+
+      await pg.evaluate(() => { assetState.media.set('x', { thumbnail: 'data:,' }); const v = JSON.parse(JSON.stringify(state)); v.low_memory_first_sync = true; paramo1dUpdate(v); });
+      assert.equal(await pg.evaluate(() => assetState.media.size), 0);
+      checks.push('iOS 61 low-memory first sync: artwork let go while the first chain check runs');
       await pg.close();
     }
 

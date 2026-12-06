@@ -199,6 +199,7 @@ function autoVerifyReceipts() {
 function render() {
   setTimeout(autoVerifyReceipts, 0);
   if (tapView && $('modal').open) try { tapView(); } catch { }
+  if (typeof ColdWalletUI !== 'undefined' && $('modal').open && $('modal').dataset.kind === 'COLD WALLET') try { ColdWalletUI.draw(); } catch { }
   applyTheme();
   try { Avatars.observe(state?.messages); } catch { }
   // Wallet setup (iOS WalletSetupView): Create / Import / Watch. Stays open on "Your wallet is ready." until Open wallet.
@@ -222,12 +223,20 @@ function render() {
   document.querySelectorAll('[data-chat]').forEach((button) => { button.classList.toggle('active', button.dataset.chat === tab); button.setAttribute('aria-selected', String(button.dataset.chat === tab)); });
   document.querySelectorAll('[data-chat="groups"]').forEach(button => button.hidden = !!state.community_paused);
   const unreadDirect = Object.entries(state.unread || {}).filter(([key]) => key.startsWith('d:')).reduce((sum, [, count]) => sum + Number(count), 0);
-  document.querySelectorAll('[data-tab="chat"],[data-chat="direct"]').forEach(button => {
+  // iOS 60: new #parano1d posts since the room was last on screen (counted on this phone; no extra request), on the
+  // switch and in the Chat tab's total. Opening the room resets it. Not while the room is paused (Parano1d mode).
+  const publicSeen = Number(localStorage.getItem('public-seen-ms') || 0);
+  if (tab === 'groups' && !document.hidden) { try { localStorage.setItem('public-seen-ms', String(Date.now())); } catch { } }
+  const unreadPublic = state.community_paused || tab === 'groups' ? 0 : (state.messages || []).filter(m => m.chat === 'g:parano1d' && m.status === 'received' && Number(m.created_ms) > publicSeen).length;
+  const setBadge = (button, count) => {
     let badge = button.querySelector('.tab-unread');
-    if (!unreadDirect) { badge?.remove(); return; }
+    if (!count) { badge?.remove(); return; }
     if (!badge) { badge = element('span', { class: 'tab-unread' }); button.append(badge); }
-    badge.textContent = unreadDirect > 99 ? '99+' : String(unreadDirect);
-  });
+    badge.textContent = count > 99 ? '99+' : String(count);
+  };
+  document.querySelectorAll('[data-chat="direct"]').forEach(button => setBadge(button, unreadDirect));
+  document.querySelectorAll('[data-chat="groups"]').forEach(button => setBadge(button, publicSeen ? unreadPublic : 0));
+  document.querySelectorAll('[data-tab="chat"]').forEach(button => setBadge(button, unreadDirect + (publicSeen ? unreadPublic : 0)));
   $('list-heading').textContent = tab === 'direct' ? 'Private' : '#parano1d';
   $('new-button').hidden = tab !== 'direct';
   $('new-button').setAttribute('aria-label', 'Add a contact');
@@ -572,7 +581,10 @@ function renderWallet() {
   $('hide-balance').innerHTML = `<svg class="icon" aria-hidden="true"><use href="icons.svg#${hideBalances ? 'eye-off' : 'eye'}"></use></svg>`;
   $('hide-balance').setAttribute('aria-label', hideBalances ? 'Show balances' : 'Hide balances');
   const verifiedHeight = state.chain?.balance_height || state.chain?.height;
-  if (assetState.data) scheduleAssetRender(); else if (state?.profile && !assetState.loading && !assetState.error) loadAssets();
+  // iOS 61: on a phone with ≤3.5 GB of memory, while the first chain check runs, artwork already shown is let go
+  // and the automatic tokens/NFTs read waits. Opening the NFTs tab still works; the chain check itself never waits.
+  if (state?.low_memory_first_sync) { if (assetState.media.size) { assetState.media.clear(); assetState.pending.clear(); assetState.queue.length = 0; } }
+  else if (assetState.data) scheduleAssetRender(); else if (state?.profile && !assetState.loading && !assetState.error) loadAssets();
   // iOS 174: "≈ $… USD" under the NOID amount in every look; "USD value unavailable" without a fresh quote;
   // "USD estimate off" when live prices are off. Hide balances hides it.
   const livePricesOn = state?.prefs?.live_prices !== false && state?.connection?.online !== false;
@@ -959,10 +971,11 @@ function ownPendingSends() {
 /** iOS 226/31 (owner: "take the whole balance, per transaction deduct pending, on finality drop it"): each send comes
  *  off the shown verified balance exactly once. It is subtracted unless its block (from a verified receipt, or our
  *  node's index) is at or below the balance's block, i.e. the balance already includes it. */
-function pendingForBalance() {
-  const me = state?.profile?.address || '';
-  const balanceHeight = Number(state?.chain?.balance_height || state?.chain?.height || 0);
-  return (state?.prepared_payments || []).filter(p => !p.gift_claim && !p.replaced_by && (!p.from || !me || p.from === me)
+function pendingForBalance(wallet, height) {
+  const me = wallet ?? (state?.profile?.address || '');
+  const balanceHeight = Number(height ?? (state?.chain?.balance_height || state?.chain?.height || 0));
+  // For another wallet (Wallets page) only its own payments count; for the open one, unlabelled older ones too.
+  return (state?.prepared_payments || []).filter(p => !p.gift_claim && !p.replaced_by && (wallet ? p.from === wallet : (!p.from || !me || p.from === me))
     && p.outcome !== 'spent' && p.outcome !== 'unspent'
     && !(typeof needsNewApproval === 'function' && needsNewApproval(p.delivery_error))).filter(p => {
     const receipt = (state.receipts || []).find(r => r.verified && r.txid === p.txid);
@@ -1226,6 +1239,34 @@ function listedBadge(item, large = false) {
   return element('span', { class: `listed-badge for-sale${large ? ' large' : ''}`, 'aria-label': price ? `For sale, ${price} NOID` : 'For sale' },
     icon('tag'), 'FOR SALE', price ? element('span', { class: 'for-sale-price', text: `${price} NOID` }) : '');
 }
+/** iOS 59: hide a token, an NFT or a whole collection (touch and hold). Display only, on this phone. */
+const HiddenAssets = (() => {
+  const KEY = 'hidden-assets.v1';
+  const load = () => { try { const v = JSON.parse(localStorage.getItem(KEY) || '{}'); return { token: v.token || {}, nft: v.nft || {}, collection: v.collection || {} }; } catch { return { token: {}, nft: {}, collection: {} }; } };
+  const save = v => { try { localStorage.setItem(KEY, JSON.stringify(v)); } catch { } };
+  const nftKey = item => `${item.collection_id}#${item.serial}`;
+  return Object.freeze({
+    token: id => !!load().token[id],
+    nft: item => { const v = load(); return !!v.nft[nftKey(item)] || !!v.collection[item.collection_id]; },
+    collection: id => !!load().collection[id],
+    hide(kind, id, label) { const v = load(); v[kind][id] = label || ''; save(v); },
+    show(kind, id) { const v = load(); delete v[kind][id]; save(v); renderAssets(); },
+    showAll() { save({ token: {}, nft: {}, collection: {} }); renderAssets(); },
+    count() { const v = load(); return Object.keys(v.token).length + Object.keys(v.nft).length + Object.keys(v.collection).length; },
+    list() { const v = load(); return ['collection', 'nft', 'token'].flatMap(kind => Object.entries(v[kind]).map(([id, label]) => ({ kind, id, label }))); },
+    nftKey,
+  });
+})();
+/** Long press (touch and hold) on a token, NFT or collection offers Hide. */
+function hideOnHold(node, kind, id, label) {
+  node.addEventListener('contextmenu', event => {
+    event.preventDefault();
+    const word = kind === 'collection' ? 'collection' : kind === 'nft' ? 'NFT' : 'token';
+    modal(label || 'Hide', [element('button', { class: 'outline-button', id: 'hide-asset', text: `Hide ${word}`, onclick: () => { HiddenAssets.hide(kind, id, label); $('modal').close(); renderAssets(); toast(`Hidden. Settings › NFTs › Hidden assets shows it again.`); } }),
+      element('p', { class: 'card-note', text: kind === 'collection' ? 'Also hides NFTs from this collection that arrive later. It still counts as held.' : 'It still counts as held and can still be chosen in Send.' })], 'HIDE');
+  });
+  return node;
+}
 function renderAssets() {
   AssetSendUI.refreshPending();
   const view = assetView();
@@ -1234,25 +1275,27 @@ function renderAssets() {
   if (rows) {
     rows.replaceChildren();
     for (const t of view?.tokens || []) {
+      if (HiddenAssets.token(t.asset_id)) continue;
       const m = mediaFor(t.metadata_hash); const market = view.prices.get(t.asset_id);
       const icon = m?.thumbnail ? element('img', { src: m.thumbnail, alt: '' }) : ((m?.symbol || m?.name) ? element('span', { class: 'round small', text: (m.symbol || m.name).slice(0, 1) }) : element('span', { class: 'round small' }, icon('cube')));
       const price = market ? `1 = ${formatMicronoid(BigInt(market.price_numerator) * 1000000n / BigInt(market.price_denominator))} NOID` : STORE_EDITION ? 'Token' : 'No NOID pool';
       const value = tokenValueNoid(t, market);
-      rows.append(element('button', { class: 'asset-row token-row', onclick: () => AssetSendUI.show({ type: 'token', asset_id: t.asset_id, units: t.units }, m) }, icon, element('span', {}, element('strong', { text: m?.symbol || m?.name || 'Token' }), element('small', { text: price })),
-        element('span', { class: 'asset-amount' }, hideBalances ? '••••' : micro(t.units), element('small', { text: value && !hideBalances ? `≈ ${value} NOID${usdValue(value) ? ' · ' + usdValue(value) : ''}` : '' }))));
+      rows.append(hideOnHold(element('button', { class: 'asset-row token-row', onclick: () => AssetSendUI.show({ type: 'token', asset_id: t.asset_id, units: t.units }, m) }, icon, element('span', {}, element('strong', { text: m?.symbol || m?.name || 'Token' }), element('small', { text: price })),
+        element('span', { class: 'asset-amount' }, hideBalances ? '••••' : micro(t.units), element('small', { text: value && !hideBalances ? `≈ ${value} NOID${usdValue(value) ? ' · ' + usdValue(value) : ''}` : '' }))), 'token', t.asset_id, m?.symbol || m?.name || 'Token'));
     }
   }
   const home = $('collections-card'), list = $('collection-rows');
   if (home && list) {
     list.replaceChildren();
-    for (const c of view?.collections || []) {
+    const visibleCollections = (view?.collections || []).filter(c => !HiddenAssets.collection(c.collection_id));
+    for (const c of visibleCollections) {
       const m = mediaFor(c.metadata_hash); const floor = view.floors.get(c.collection_id);
-      list.append(element('button', { class: 'asset-row collection-row', onclick: () => { assetState.collection = c.collection_id; selectTab('nfts'); } },
+      list.append(hideOnHold(element('button', { class: 'asset-row collection-row', onclick: () => { assetState.collection = c.collection_id; selectTab('nfts'); } },
         m?.thumbnail ? element('img', { src: m.thumbnail, alt: '' }) : element('span', { class: 'round small', text: (m?.name || 'C').slice(0, 1) }),
         element('span', {}, element('strong', { text: m?.name || 'Collection' }), element('small', { text: ((n, l) => l ? `${n} owned · ${l} listed` : `${n} owned`)(c.items.filter(i => !i.listed).length, c.items.filter(i => i.listed).length) })),
-        element('span', { class: 'asset-amount' }, element('small', { class: 'eyebrow', text: 'FLOOR' }), floor != null ? `From ${shortNoid(floor)} NOID` : 'No listings')));
+        element('span', { class: 'asset-amount' }, element('small', { class: 'eyebrow', text: 'FLOOR' }), floor != null ? `From ${shortNoid(floor)} NOID` : 'No listings')), 'collection', c.collection_id, m?.name || 'Collection'));
     }
-    home.hidden = !(view?.collections || []).length;
+    home.hidden = !visibleCollections.length;
   }
   // NFTs tab
   const panel = $('nft-view'); if (!panel || $('nfts-panel').hidden) return;
@@ -1273,12 +1316,13 @@ function renderAssets() {
     // Internal edition only (internal-extras.js, left out of the Play edition): its link-out card.
     const extraCard = window.InternalExtras?.linkCard?.(); if (extraCard) nodes.push(extraCard);
     if (!view.nfts.length && !view.listed.length) nodes.push(element('div', { class: 'home-card empty-page' }, element('strong', { text: 'No NFTs in this wallet yet' }), element('p', { text: 'NFTs you receive appear here after your phone verifies them.' })));
-    const shown = assetState.collection ? view.collections.filter(c => c.collection_id === assetState.collection) : view.collections;
+    const shown = (assetState.collection ? view.collections.filter(c => c.collection_id === assetState.collection) : view.collections).filter(c => !HiddenAssets.collection(c.collection_id));
     if (assetState.collection) nodes.push(element('button', { class: 'text-button', text: '‹ All collections', onclick: () => { assetState.collection = null; renderAssets(); } }));
     for (const c of shown) {
-      if (!c.items.length) continue;
+      const visible = c.items.filter(n => !HiddenAssets.nft(n));
+      if (!visible.length) continue;
       const m = mediaFor(c.metadata_hash); const floor = view.floors.get(c.collection_id);
-      const grid = element('div', { class: 'nft-grid' }, ...c.items.map(n => assetTile(n, () => showNft(n, m?.name))));
+      const grid = element('div', { class: 'nft-grid' }, ...visible.map(n => hideOnHold(assetTile(n, () => showNft(n, m?.name)), 'nft', HiddenAssets.nftKey(n), mediaFor(n.metadata_hash)?.name || `NFT No. ${n.serial || ''}`)));
       nodes.push(element('section', { class: 'home-card' }, element('div', { class: 'section-heading' }, element('h2', { text: m?.name || 'Collection' }),
         element('span', { class: 'floor-chip', text: floor != null ? `From ${shortNoid(floor)} NOID${usdValue(shortNoid(floor).replace(/,/g, '')) ? ' ≈ ' + usdValue(shortNoid(floor).replace(/,/g, '')) : ''}` : 'No listings' })), grid));
     }

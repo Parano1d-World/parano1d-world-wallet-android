@@ -44,6 +44,10 @@ final class ChainPolicy {
         long left = (validThroughHeight - verifiedHeight) * BLOCK_MS - age;
         return Math.max(0, left);
     }
+    /** iOS 61: phones with at most 3.5 GB of memory skip background refreshes (and trim artwork) only while the
+     *  first chain check runs (no verified block yet). Never stops or delays the chain check itself. */
+    static final long LOW_MEMORY_BYTES = 3_500_000_000L;
+    static boolean lowMemoryFirstSync(long totalMemoryBytes, long verifiedHeight) { return totalMemoryBytes > 0 && totalMemoryBytes <= LOW_MEMORY_BYTES && verifiedHeight <= 0; }
     static boolean offlineSignAllowed(long timeLeftMs) { return timeLeftMs >= OFFLINE_SIGN_MIN_LEFT_MS; }
     /** "about 40 minutes" for the saved-payment message. */
     static String timeLeftText(long ms) {

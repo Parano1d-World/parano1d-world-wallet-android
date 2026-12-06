@@ -382,6 +382,7 @@ final class AssetIndex {
         if (cached.isFile() && cached.length() <= limit) return java.nio.file.Files.readAllBytes(cached.toPath());
         // Like iOS "waits instead of leaking": with App VPN on, don't reach the media server outside the tunnel.
         if (protectedRoute) throw new Exception("Names and artwork load with App VPN off. Your holdings are still verified.");
+        ParanoidNetwork.require(MEDIA + path); // iOS 61: no artwork or names from the server in Parano1d mode; saved ones still show
         okhttp3.Request request = new okhttp3.Request.Builder().url(MEDIA + path).header("User-Agent", "Parano1d-Android").build();
         try (okhttp3.Response response = client.newCall(request).execute()) {
             if (response.code() != 200 || response.body() == null) throw new Exception("Asset media unavailable.");

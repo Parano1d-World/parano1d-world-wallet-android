@@ -33,9 +33,11 @@ window.ChatRequests = (() => {
   async function openSender(r) {
     let detail;
     try { detail = await native('requests_open', { sender: r.id }); } catch (error) { toast(explainError(error.message)); return; }
+    // iOS 60: a sender can withdraw a chat request ("Private chat request withdrawn", then their public contact link).
+    const withdrawn = (m) => !m.hidden && /^Private chat request withdrawn\s*(\n|$)/.test(String(m.text || ''));
     const items = detail.messages.map((m) => element('div', { class: 'request-message' },
       element('time', { text: when(m.created_ms) }),
-      m.hidden ? element('p', { class: 'request-hidden', text: m.hidden }) : element('p', { text: m.text })));
+      m.hidden ? element('p', { class: 'request-hidden', text: m.hidden }) : withdrawn(m) ? element('p', { class: 'request-withdrawn', text: 'Withdrew their chat request' }) : element('p', { text: m.text })));
     const after = async (message) => { render(); if (senders().length) openList(); else close(); toast(message); };
     modal(r.name, [
       element('p', { class: 'request-note', text: `Unverified · ${short(r.id)}` }),

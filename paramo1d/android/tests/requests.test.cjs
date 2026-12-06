@@ -16,7 +16,8 @@ async function extras(page) {
       const base = window.Paramo1d.request.bind(window.Paramo1d), now = Date.now();
       window.testRequests = { [mallory]: [
         { id: 'r1', created_ms: now - 60000, text: 'Hi, I saw you in the community chat.' },
-        { id: 'r2', created_ms: now - 30000, hidden: 'Contains a payment or payment request. Add this person as a contact to view it.' }] };
+        { id: 'r2', created_ms: now - 30000, hidden: 'Contains a payment or payment request. Add this person as a contact to view it.' },
+        { id: 'r3', created_ms: now - 10000, text: 'Private chat request withdrawn\n\nparamo1d://contact/withdrawn-fixture' }] };
       window.testOlder = [1, 2, 3].map(n => ({ id: 'old-' + n, chat: 'd:' + bob, sender: { id: bob, name: 'Bob' }, message: { type: 'text', text: 'Older note ' + n }, created_ms: now - 864e5 * (10 - n) }));
       const summary = () => Object.entries(window.testRequests).map(([id, list]) => ({ id, name: 'Mallory', short: id.slice(0, 6), count: list.length, last_ms: now }));
       const publish = () => { testState.requests = summary(); testState.older_counts = { ['d:' + bob]: window.testOlder.length }; };
@@ -63,6 +64,7 @@ async function extras(page) {
     await page.locator('#modal-content').getByText('Hi, I saw you in the community chat.').waitFor();
     const detail = await page.locator('#modal-content').innerText();
     assert.match(detail, /Contains a payment or payment request/);
+    assert.match(detail, /Withdrew their chat request/); assert.doesNotMatch(detail, /withdrawn-fixture/); // iOS 60
     assert.equal(await page.locator('#modal-content .payment-card, #modal-content [data-pay]').count(), 0, 'no payment screen from a request');
     assert.match(detail, /own contact invitation/);
     await page.screenshot({ path: path.join(output, 'requests-detail-mobile.png') });

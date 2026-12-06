@@ -99,4 +99,12 @@ public class ChainPolicyTest {
         assertTrue(ChainPolicy.resendDue(false, 1_000, 1_001, true, 10, 20));
         assertFalse(ChainPolicy.resendDue(false, 1_000, 1_001, true, 21, 20));
     }
+
+    @Test public void lowMemoryPhonesSkipBackgroundWorkOnlyDuringFirstSync() {
+        long threeGb = 2_900_000_000L, sixGb = 5_700_000_000L;
+        assertTrue(ChainPolicy.lowMemoryFirstSync(threeGb, 0));
+        assertFalse(ChainPolicy.lowMemoryFirstSync(threeGb, 371_036)); // first check done: normal again
+        assertFalse(ChainPolicy.lowMemoryFirstSync(sixGb, 0));
+        assertFalse(ChainPolicy.lowMemoryFirstSync(-1, 0)); // unknown memory: never skips
+    }
 }

@@ -54,7 +54,7 @@ const ChatSafety = (() => {
   async function save(change) {
     state = await native('chat_safety_set', change); render();
   }
-  async function block(id) { if (!isBlocked(id)) await save({ blocked: [...safety().blocked, id] }); }
+  async function block(id) { if (!id || id === state?.profile?.id) throw new Error('You can’t block yourself.'); if (!isBlocked(id)) await save({ blocked: [...safety().blocked, id] }); }
   async function unblock(id) { await save({ blocked: safety().blocked.filter(x => x !== id) }); }
   function visible(messages) {
     const own = state?.profile?.id;

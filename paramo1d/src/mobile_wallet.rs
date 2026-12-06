@@ -57,7 +57,7 @@ pub(crate) fn view_file(args: &Value, name: &str) -> Result<PathBuf> {
     let directory = directory(args)?;
     // iOS 233 #10/#23: the other wallets of this key keep their own view files ("other-…"), never the open wallet's.
     if let Some(prefix) = args["view_prefix"].as_str() {
-        ensure!(prefix == "other" || prefix == "background", "Unknown wallet view");
+        ensure!(prefix == "other" || prefix == "background" || prefix == "cold", "Unknown wallet view");
         return Ok(directory.join(format!("{prefix}-{name}")));
     }
     Ok(if args["gift_view"].as_bool() == Some(true) { directory.join(format!("gift-{name}")) } else { directory.join(name) })
@@ -681,10 +681,15 @@ pub fn payment_outcome(args: &Value) -> Result<Value> {
 pub fn prepare(args: &Value) -> Result<Value> {
     let mut cached = args["use_cached"].as_bool() == Some(true);
     let master = seed(args)?;
-    let owner = noid_poseidon2b::primitives::derive_address(&crate::courier_api::spend_secret(
-        &master,
-        account(args)?,
-    ));
+    // iOS 61 cold wallet: the everyday phone plans for a watched address it holds no key for. `seed_hex` is then only
+    // the local key that seals that address's saved view ("cold-" files); the payment is signed on the cold phone.
+    let owner = match args["owner_address"].as_str() {
+        Some(text) => {
+            ensure!(args["view_prefix"].as_str() == Some("cold"), "A watched address plans only with its own view");
+            Address::parse(text).map_err(|e| anyhow::anyhow!("Invalid watched address: {e}"))?
+        }
+        None => noid_poseidon2b::primitives::derive_address(&crate::courier_api::spend_secret(&master, account(args)?)),
+    };
     let recipient = Address::parse(arg(args, "address")?)
         .map_err(|e| anyhow::anyhow!("Invalid recipient: {e}"))?;
     // iOS 225/229 (payment_plan.rs): "send_max" moves everything spendable (Max on the Send screen, gift card claims
@@ -831,7 +836,7 @@ pub fn prepare(args: &Value) -> Result<Value> {
         .map_err(|e| anyhow::anyhow!("Payment encoding: {e}"))?;
     let review_id = hex::encode(Sha256::digest(&unsigned));
     Ok(
-        json!({"review_id":review_id,"unsigned_intent":hex::encode(unsigned),"to":recipient.to_bech32(),"amount":amount(payment),"amount_micronoid":payment.to_string(),"fee":amount(fee),"busy_fee":busy_fee,"total":amount(payment+fee),"left_pieces":left_pieces,"send_max":send_max,"adjusted_to_max":adjusted,"height":boundary.header.height,"block_time":boundary.header.timestamp,"balance_height":proof_height,"valid_through_height":epoch.checked_add(noid_chain::consensus::params::TX_EPOCH_BLOCKS).context("Payment epoch overflow")?,"using_saved_state":cached,"wallet":{"height":boundary.header.height,"block_time":boundary.header.timestamp,"balance_height":proof_height,"balance":amount(total_balance),"balance_micronoid":total_balance.to_string(),"block_hash":hex::encode(noid_chain::block_header::block_id(&boundary.header))}}),
+        json!({"review_id":review_id,"chain_id":hex::encode(noid_chain::block_header::block_id(&noid_chain::consensus::genesis::genesis_header())),"unsigned_intent":hex::encode(unsigned),"to":recipient.to_bech32(),"amount":amount(payment),"amount_micronoid":payment.to_string(),"fee":amount(fee),"busy_fee":busy_fee,"total":amount(payment+fee),"left_pieces":left_pieces,"send_max":send_max,"adjusted_to_max":adjusted,"height":boundary.header.height,"block_time":boundary.header.timestamp,"balance_height":proof_height,"valid_through_height":epoch.checked_add(noid_chain::consensus::params::TX_EPOCH_BLOCKS).context("Payment epoch overflow")?,"using_saved_state":cached,"wallet":{"height":boundary.header.height,"block_time":boundary.header.timestamp,"balance_height":proof_height,"balance":amount(total_balance),"balance_micronoid":total_balance.to_string(),"block_hash":hex::encode(noid_chain::block_header::block_id(&boundary.header))}}),
     )
 }
 /// Every authorization states where the person approved it (audit 176; same rule as the iOS
@@ -944,6 +949,8 @@ mod tests {
         assert!(view_file(&other, "p2p-wallet.json").unwrap().ends_with("other-p2p-wallet.json"));
         let mut background = base.clone(); background["view_prefix"] = json!("background");
         assert!(view_file(&background, "p2p-wallet.json").unwrap().ends_with("background-p2p-wallet.json"));
+        let mut cold = base.clone(); cold["view_prefix"] = json!("cold");
+        assert!(view_file(&cold, "p2p-wallet.json").unwrap().ends_with("cold-p2p-wallet.json"));
         let mut unknown = base.clone(); unknown["view_prefix"] = json!("../x");
         assert!(view_file(&unknown, "p2p-wallet.json").is_err());
     }

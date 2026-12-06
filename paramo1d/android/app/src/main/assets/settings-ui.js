@@ -56,7 +56,7 @@ function refreshSettings() { if ($('modal').open && $('modal').dataset.kind === 
 function showSettings() { openSettingsPage('home'); }
 function openSettingsPage(page) {
   settingsPage = page;
-  const pages = { home: settingsHome, wallet: settingsWallet, autolock: settingsAutoLock, accounts: () => settingsAccounts(false), accountsmanage: () => settingsAccounts(true), chat: settingsChat, nearby: settingsNearby, notifications: settingsNotifications, miningalerts: settingsMiningAlerts, voice: settingsVoice, nfts: settingsNfts, network: settingsNetwork, appearance: settingsAppearance, about: settingsAbout };
+  const pages = { hidden: settingsHiddenAssets, home: settingsHome, wallet: settingsWallet, autolock: settingsAutoLock, accounts: () => settingsAccounts(false), accountsmanage: () => settingsAccounts(true), chat: settingsChat, nearby: settingsNearby, notifications: settingsNotifications, miningalerts: settingsMiningAlerts, voice: settingsVoice, nfts: settingsNfts, network: settingsNetwork, appearance: settingsAppearance, about: settingsAbout };
   const [title, nodes, after] = (pages[page] || settingsHome)();
   const scroll = $('modal-content').scrollTop;
   const same = $('modal').open && $('modal').dataset.page === page;
@@ -278,7 +278,18 @@ function settingsVoice() {
 function settingsNfts() {
   return ['NFTs', [settingsBack(), settingsHero('photo', 'NFTs', 'Every picture is checked against the blockchain.'),
     settingsSection('Pictures', settingsRow({ icon: 'photo', title: 'Show NFT and token artwork', detail: 'Pictures load from tradedata.parano1d.org, which can see your IP address and which images you view. Each image is checked against its on-chain metadata hash. On by default; turn it off here. Offline mode always blocks it.',
-      control: settingsToggle('Show NFT and token artwork', state.prefs?.external_media !== false, async () => { await setArtwork(state.prefs?.external_media === false); }) }))]];
+      control: settingsToggle('Show NFT and token artwork', state.prefs?.external_media !== false, async () => { await setArtwork(state.prefs?.external_media === false); }) })),
+    settingsSection('Hidden', settingsRow({ icon: 'eye', title: 'Hidden assets', detail: HiddenAssets.count() ? `${HiddenAssets.count()} hidden` : 'None', id: 'hidden-assets-row', onclick: () => openSettingsPage('hidden') }))]];
+}
+/** iOS 59: tokens, NFTs and collections hidden with a long press. Display only, kept on this phone; they still count as held. */
+function settingsHiddenAssets() {
+  const list = HiddenAssets.list();
+  const rows = list.map(h => settingsRow({ icon: h.kind === 'token' ? 'layers' : 'photo', title: h.label || (h.kind === 'collection' ? 'Collection' : h.kind === 'nft' ? 'NFT' : 'Token'), detail: h.kind === 'collection' ? 'Collection' : h.kind === 'nft' ? 'NFT' : 'Token',
+    control: element('button', { class: 'text-button', text: 'Show', onclick: (e) => { e.stopPropagation(); HiddenAssets.show(h.kind, h.id); openSettingsPage('hidden'); } }) }));
+  return ['Hidden assets', [settingsBack('NFTs', () => openSettingsPage('nfts')),
+    settingsSection('', ...(rows.length ? rows : [element('p', { class: 'card-note', text: 'Nothing is hidden. Touch and hold a token, NFT or collection to hide it.' })])),
+    rows.length ? element('button', { class: 'outline-button', id: 'hidden-show-all', text: 'Show all', onclick: () => { HiddenAssets.showAll(); openSettingsPage('hidden'); } }) : '',
+    element('p', { class: 'card-note', text: 'Hidden assets still count as held and can still be chosen in Send. Hiding a collection also hides NFTs from it that arrive later.' })]];
 }
 
 function settingsNetwork() {
@@ -376,7 +387,7 @@ function settingsAccounts(manage = false) {
   const short = (address) => `${address.slice(0, 9)}…${address.slice(-6)}`;
   const openAddress = state.profile?.address || '';
   const card = (w, acc) => {
-    const open = acc.address === openAddress, known = open && state.chain?.balance ? { balance: state.chain.balance, height: state.chain.balance_height || state.chain.height } : saved(acc.address);
+    const open = acc.address === openAddress, known = open && state.chain?.balance ? WalletBalances.afterSending(acc.address, { balance: state.chain.balance, height: state.chain.balance_height || state.chain.height }) : saved(acc.address);
     const pick = () => { if (!open) call('accounts_select', { root: w.root, index: acc.index }, here); };
     return element('div', { class: `wallet-card${open ? ' open' : ''}`, 'data-address': acc.address, 'data-index': String(acc.index) },
       element('div', { class: 'wallet-card-top' },
@@ -387,7 +398,7 @@ function settingsAccounts(manage = false) {
       // The card content opens the wallet; the icons are real buttons of their own (iOS: a big button swallows inner taps).
       element('div', { class: 'wallet-card-body', role: 'button', tabindex: '0', onclick: pick, onkeydown: (e) => { if (e.key === 'Enter') pick(); } },
         element('strong', { class: 'wallet-card-balance', text: hideBalances ? '••••' : known ? `${known.balance} NOID` : 'Not checked yet' }),
-        element('small', { class: 'card-note', text: known?.height ? `Verified · block ${Number(known.height).toLocaleString()}${open ? '' : ' · saved'}` : open ? 'Checking…' : 'Open it to check' })),
+        element('small', { class: 'card-note', text: known?.height ? (known.after_sending ? `After sending · block ${Number(known.height).toLocaleString()}` : `Verified · block ${Number(known.height).toLocaleString()}${open ? '' : ' · saved'}`) : open ? 'Checking…' : 'Open it to check' })),
       element('div', { class: 'wallet-card-address' }, element('small', { class: 'mono', text: short(acc.address) }),
         element('button', { class: 'icon-button', 'aria-label': `Copy ${acc.name} address`, onclick: () => run(null, async () => { await native('copy', { text: acc.address }); toast('Address copied.'); }) }, icon('copy')),
         element('button', { class: 'icon-button', 'aria-label': `Share ${acc.name} address`, onclick: () => run(null, () => native('share', { text: acc.address })) }, icon('share')),
@@ -395,7 +406,7 @@ function settingsAccounts(manage = false) {
   };
   const total = (w) => {
     let sum = 0n, all = true;
-    for (const acc of w.accounts) { const k = acc.address === openAddress && state.chain?.balance ? state.chain.balance : saved(acc.address)?.balance; if (k == null) { all = false; continue; } try { sum += microNoid(k); } catch { all = false; } }
+    for (const acc of w.accounts) { const k = (acc.address === openAddress && state.chain?.balance ? WalletBalances.afterSending(acc.address, { balance: state.chain.balance, height: state.chain.balance_height || state.chain.height }) : saved(acc.address))?.balance; if (k == null) { all = false; continue; } try { sum += microNoid(k); } catch { all = false; } }
     return element('div', { class: 'wallet-total' }, element('small', { text: `${w.name} · ${w.accounts.length} wallet${w.accounts.length === 1 ? '' : 's'}` }),
       element('strong', { text: hideBalances ? '••••' : `${formatMicronoid(sum)} NOID` }), all ? '' : element('small', { class: 'card-note', text: 'Wallets not checked yet aren’t counted.' }));
   };
@@ -435,7 +446,19 @@ const WalletBalances = {
     let mine = null; try { mine = JSON.parse(localStorage.getItem(`wallet-balance:${address}`) || 'null'); } catch { }
     // iOS 233/237: the other wallets of this key, checked on this phone after the open one.
     const other = state?.other_balances?.[address];
-    return other?.balance && (!mine || Number(other.height) >= Number(mine.height)) ? { balance: other.balance, height: other.height } : mine;
+    const found = other?.balance && (!mine || Number(other.height) >= Number(mine.height)) ? { balance: other.balance, height: other.height } : mine;
+    return found ? this.afterSending(address, found) : found;
+  },
+  /** iOS 59–61: after a send between your own wallets, the sender's saved balance leaves out the pending send (amount
+   *  and fee) until a newer check includes it, so the total never counts the same NOID twice. */
+  afterSending(address, found) {
+    let pending = 0n;
+    // Same rule as Home's "after sending" (pendingForBalance in app.js), for this wallet at the height shown.
+    const open = address === state?.profile?.address;
+    for (const p of pendingForBalance(open ? undefined : address, found.height)) { try { pending += microNoid(p.amount) + microNoid(p.fee || '0'); } catch { } }
+    if (!pending) return found;
+    let total; try { total = microNoid(found.balance); } catch { return found; }
+    return { ...found, balance: formatMicronoid(total > pending ? total - pending : 0n), after_sending: true };
   },
   save() {
     const address = state?.profile?.address, c = state?.chain;
@@ -602,6 +625,7 @@ function showHomeMore() {
     settingsRow({ icon: 'book', title: 'Address book', id: 'more-address-book', onclick: () => AddressBook.show() }),
     watch ? '' : settingsRow({ icon: 'users', title: 'Connected contacts', id: 'more-connected', onclick: () => showConnectedContacts() }),
     typeof GiftCardsUI === 'undefined' || watch ? '' : settingsRow({ icon: 'gift', title: 'Gift cards', id: 'more-giftcards', onclick: go(() => selectTab('giftcards')) }),
+    settingsRow({ icon: 'key', title: 'Cold wallet', detail: 'Air-gapped signing by QR code', id: 'more-cold', onclick: () => ColdWalletUI.show() }),
     watch ? '' : settingsRow({ icon: 'download', title: 'Claim a gift card', id: 'more-gift', onclick: () => Payments.showGift() }),
     settingsRow({ icon: 'receive', title: 'Get paid', id: 'more-get-paid', onclick: () => Payments.open() }),
     settingsRow({ icon: 'photo', title: 'NFT gallery', id: 'more-gallery', onclick: () => showNftGallery() }),
