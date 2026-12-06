@@ -929,8 +929,64 @@ function knownAddresses() {
   if (state?.profile?.address) known.add(state.profile.address);
   for (const c of state?.contacts || []) if (c.address) known.add(c.address);
   for (const p of state?.prepared_payments || []) if (p.to) known.add(p.to);
+  // iOS: this phone's other wallets count as known too.
+  for (const w of state?.accounts?.wallets || []) for (const a of w.accounts || []) if (a.address) known.add(a.address);
   return [...known];
 }
+
+// ---- iOS 63/259 parity: fake-token marking and the duplicate-send guard ----
+/** Tokens are anyone's to create. A token or collection whose name reads like NOID or Parano1d (case, spacing, accents,
+ *  width and look-alike characters ignored) is marked "Not NOID"; characters that can't be seen, or that change text
+ *  direction, are removed from the shown name and the name is marked. */
+const TokenSafety = (() => {
+  const IMITATIONS = new Set(['noid', 'noidcoin', 'noidtoken', 'wnoid', 'officialnoid', 'noidofficial', 'paranoid', 'paranoidnoid', 'paranoidcoin', 'paranoidtoken']);
+  const LOOKALIKES = { '0': 'o', 'о': 'o', 'ο': 'o', 'º': 'o', '1': 'i', 'l': 'i', '|': 'i', '!': 'i', 'і': 'i', 'ı': 'i', 'ι': 'i',
+    'ԁ': 'd', 'ɗ': 'd', 'ո': 'n', 'п': 'n', 'η': 'n', 'а': 'a', 'α': 'a', 'р': 'p', 'ρ': 'p', 'г': 'r' };
+  const EXTRA_HIDDEN = new Set([0x115F, 0x1160, 0x3164, 0xFFA0, 0x2800]);
+  const hidden = ch => /[\p{Cf}\p{Cc}\p{Co}\p{Cn}\p{Cs}]/u.test(ch) || EXTRA_HIDDEN.has(ch.codePointAt(0));
+  function cleaned(name) { let text = '', had = false; for (const ch of String(name ?? '')) { if (hidden(ch)) had = true; else text += ch; } return { text, had }; }
+  function imitatesNOID(name) {
+    const folded = cleaned(name).text.normalize('NFKC').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+    let letters = '';
+    for (const ch of folded) { const m = LOOKALIKES[ch] ?? ch; if (/^[a-z]$/.test(m)) letters += m; }
+    return IMITATIONS.has(letters);
+  }
+  /** The name every screen shows for a token or collection. */
+  function displayName(name) {
+    const c = cleaned(name); let shown = c.text.trim() || 'Unnamed';
+    if (c.had) shown += ' · hidden characters removed';
+    if (imitatesNOID(name)) shown += ' · Not NOID';
+    return shown;
+  }
+  return Object.freeze({ cleaned, imitatesNOID, displayName });
+})();
+/** Sending the same NOID amount to the same address as a payment approved in the last 10 minutes asks once first.
+ *  It never blocks, and asks only once for that recipient and amount (this app session). */
+const DuplicateSend = (() => {
+  const KEY = 'send.recent.v1', WINDOW_MS = 600000, acknowledged = new Set();
+  const key = (to, amount) => `${to}|${amount}`;
+  function entries() { try { const v = JSON.parse(localStorage.getItem(KEY) || '[]'); return Array.isArray(v) ? v : []; } catch { return []; } }
+  function record(to, amount, at = Date.now()) {
+    if (!to || !/^\d+$/.test(String(amount))) return;
+    const list = entries().filter(e => at - e.at < WINDOW_MS && e.at <= at);
+    list.unshift({ to, amount: String(amount), at });
+    try { localStorage.setItem(KEY, JSON.stringify(list.slice(0, 20))); } catch { }
+  }
+  function match(to, amount, now = Date.now(), list = entries()) {
+    if (amount == null) return null;
+    const e = list.find(x => x.to === to && x.amount === String(amount)); if (!e) return null;
+    const age = now - e.at; if (age < 0 || age >= WINDOW_MS) return null;
+    const k = key(to, String(amount)); if (acknowledged.has(k)) return null;
+    return { key: k, minutes: Math.max(1, Math.ceil(age / 60000)) };
+  }
+  function ask(hit, proceed) {
+    modal('Send this payment again?', [
+      element('p', { text: `You approved this exact amount to this address ${hit.minutes} min ago. Check Activity before sending it again.` }),
+      element('button', { class: 'primary-button', id: 'duplicate-send-again', text: 'Send again', onclick: () => { acknowledged.add(hit.key); $('modal').close(); proceed(); } }),
+      element('button', { class: 'outline-button', id: 'duplicate-dont-send', text: 'Don’t send', onclick: () => $('modal').close() })], 'SAFETY');
+  }
+  return Object.freeze({ record, match, ask, entries, WINDOW_MS });
+})();
 function lookalikeAddress(address) {
   const a = String(address).trim().toLowerCase();
   if (a.length < 16) return null;
@@ -1185,10 +1241,23 @@ function mediaFor(hash) {
   if (!assetState.pending.has(hash)) { assetState.pending.add(hash); assetState.queue.push(hash); pumpMedia(); }
   return null;
 }
+/** iOS 63/259: every screen shows token and collection names through TokenSafety. A symbol that reads like NOID is
+ *  marked too, since token rows show the symbol first. */
+function safeMedia(m) {
+  if (!m || typeof m !== 'object') return m;
+  const out = { ...m };
+  if (m.name != null) out.name = TokenSafety.displayName(m.name);
+  if (m.symbol != null && String(m.symbol) !== '') {
+    const c = TokenSafety.cleaned(m.symbol); let symbol = c.text.trim() || '?';
+    if (TokenSafety.imitatesNOID(m.symbol) || TokenSafety.imitatesNOID(m.name)) symbol += ' · Not NOID';
+    out.symbol = symbol;
+  }
+  return out;
+}
 function pumpMedia() {
   while (assetState.active < 4 && assetState.queue.length) { // four artwork loads at a time, like iOS 163
     const hash = assetState.queue.shift(); assetState.active++;
-    native('asset_media', { hash }).then(m => assetState.media.set(hash, m)).catch(e => assetState.media.set(hash, { error: e.message }))
+    native('asset_media', { hash }).then(m => assetState.media.set(hash, safeMedia(m))).catch(e => assetState.media.set(hash, { error: e.message }))
       .finally(() => { assetState.active--; assetState.pending.delete(hash); scheduleAssetRender(); pumpMedia(); });
   }
 }
@@ -1815,6 +1884,11 @@ function tapPayAfterApproval() {
 async function reviewPayment(address, amount, invoiceId, button, useCached = !!state?.chain?.height || !state?.connection?.online, replacesTxid = '', max = false, tap = null) {
   const twin = address && lookalikeAddress(address);
   if (twin && !confirmedLookalikes.has(address)) { showLookalikeCheck(address, twin, () => reviewPayment(address, amount, invoiceId, null, useCached, replacesTxid, max, tap)); return; }
+  if (!max && !replacesTxid) {
+    let micro = null; try { micro = microNoid(paymentAmount(amount)).toString(); } catch { }
+    const hit = micro && DuplicateSend.match(address, micro);
+    if (hit) { DuplicateSend.ask(hit, () => reviewPayment(address, amount, invoiceId, null, useCached, replacesTxid, max, tap)); return; }
+  }
   await run(button, async () => {
     if (!max) amount = paymentAmount(amount);
     if (!address) throw new Error('Enter the recipient’s NOID address.');
@@ -1833,7 +1907,10 @@ async function reviewPayment(address, amount, invoiceId, button, useCached = !!s
     if (review.valid_through_height) validity.append(element('details', { class: 'payment-validity-details' }, element('summary', { text: 'Payment timing' }), element('small', { text: `The network can accept this payment through block ${Number(review.valid_through_height).toLocaleString()}.` })));
     // iOS 43/242 #37: a new block between Review and Confirm ("State advanced; synchronize and retry") re-plans at the
     // new block and shows the payment again for confirmation. Nothing is signed without that second confirmation.
-    const sendSigned = () => native('payment_send', { review_id: review.review_id }).catch(error => {
+    const sendSigned = () => native('payment_send', { review_id: review.review_id }).then(sent => {
+      if (!review.send_max) { try { DuplicateSend.record(address, microNoid(review.amount || amount).toString()); } catch { } }
+      return sent;
+    }).catch(error => {
       if (/state advanced|synchroni[sz]e and retry|payment epoch changed/i.test(String(error.message))) {
         setTimeout(() => reviewPayment(address, review.send_max ? '' : amount, invoiceId, null, false, replacesTxid, !!review.send_max), 0);
         throw new Error('A new block arrived. Showing the payment again at the new block; nothing was signed.');

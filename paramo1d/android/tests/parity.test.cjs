@@ -949,6 +949,35 @@ const calls = (page, op) => page.evaluate((o) => testCalls.filter(c => c.op === 
       await pg.evaluate(() => $('modal').close());
       checks.push('iOS 61 cold wallet: signer only offline, watcher shows balance and the looping request code, Approve stays off until offline');
 
+      // iOS 63/259: fake-token marking (same cases as testFakeNOIDTokensAreMarkedAndHiddenCharactersShown).
+      const tokens = await pg.evaluate(() => ({
+        fakes: ['NOID', 'N0ID', 'n o i d', 'ＮＯＩＤ', 'NОID', 'Noid Coin', 'wNOID', 'Parano1d', 'PARANOID', 'N\u200BOID'].map(n => [n, TokenSafety.imitatesNOID(n), TokenSafety.displayName(n)]),
+        reals: ['Noidcat', 'Moon Dog', 'NOID Gang Pass', 'Void'].map(n => [n, TokenSafety.imitatesNOID(n)]),
+        hidden: TokenSafety.displayName('Moon\u202EDog'), plain: TokenSafety.displayName('Moon Dog'),
+        media: safeMedia({ name: 'N0ID', symbol: 'NOID' }),
+      }));
+      for (const [n, fake, shown] of tokens.fakes) { assert.equal(fake, true, n); assert.match(shown, /· Not NOID$/, n); }
+      for (const [n, fake] of tokens.reals) assert.equal(fake, false, n);
+      assert.equal(tokens.hidden, 'MoonDog · hidden characters removed'); assert.equal(tokens.plain, 'Moon Dog');
+      assert.equal(tokens.media.name, 'N0ID · Not NOID'); assert.equal(tokens.media.symbol, 'NOID · Not NOID');
+      checks.push('iOS 63 fake-token marking: names and symbols that read like NOID are marked, hidden characters removed and noted');
+      // iOS 63/259: duplicate-send guard (same cases as testDuplicateSendAsksOnlyWithinTenMinutes), then the real flow.
+      const dup = await pg.evaluate(() => {
+        localStorage.removeItem('send.recent.v1'); const now = Date.now();
+        DuplicateSend.record('addr1', '1500000', now - 120000); const list = DuplicateSend.entries();
+        return [DuplicateSend.match('addr1', '1500000', now, list)?.minutes, DuplicateSend.match('addr1', '1500001', now, list), DuplicateSend.match('addr2', '1500000', now, list),
+          DuplicateSend.match('addr1', null, now, list), DuplicateSend.match('addr1', '1500000', now + 601000 - 120000 + 120000, list)];
+      });
+      assert.deepEqual(dup, [2, null, null, null, null]);
+      await pg.evaluate(() => { localStorage.removeItem('send.recent.v1'); DuplicateSend.record('o1' + 'd'.repeat(40), '2000000'); $('modal').close?.(); reviewPayment('o1' + 'd'.repeat(40), '2', '', null, true); });
+      await pg.waitForSelector('#duplicate-send-again');
+      assert.match(await modalText(pg), /approved this exact amount to this address 1 min ago/);
+      const before = (await calls(pg, 'payment_preview')).length;
+      await pg.locator('#duplicate-send-again').click();
+      await pg.waitForFunction((n) => testCalls.filter(c => c.op === 'payment_preview').length > n, before);
+      await pg.evaluate(() => $('modal').close());
+      checks.push('iOS 63 duplicate-send guard: same amount to the same address within 10 minutes asks once, Send again continues to review');
+
       await pg.evaluate(() => { assetState.media.set('x', { thumbnail: 'data:,' }); const v = JSON.parse(JSON.stringify(state)); v.low_memory_first_sync = true; paramo1dUpdate(v); });
       assert.equal(await pg.evaluate(() => assetState.media.size), 0);
       checks.push('iOS 61 low-memory first sync: artwork let go while the first chain check runs');
