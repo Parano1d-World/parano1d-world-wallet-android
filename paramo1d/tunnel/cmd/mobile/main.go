@@ -26,6 +26,7 @@ func execute(input []byte) (any, error) {
 		URL     string            `json:"url"`
 		Body    string            `json:"body"`
 		Headers map[string]string `json:"headers"`
+		User    client.UserConfig `json:"user"`
 	}
 	if e := json.Unmarshal(input, &request); e != nil {
 		return nil, errors.New("invalid tunnel request")
@@ -41,6 +42,22 @@ func execute(input []byte) (any, error) {
 			current = nil
 		}
 		c, e := client.Start(request.Config)
+		if e != nil {
+			return nil, e
+		}
+		current = c
+		return c.Status(), nil
+	case "validate_user":
+		if _, _, _, e := client.ValidateUser(request.User); e != nil {
+			return nil, e
+		}
+		return map[string]any{"valid": true}, nil
+	case "start_user":
+		if current != nil {
+			current.Close()
+			current = nil
+		}
+		c, e := client.StartUser(request.User, request.Config.Network, request.Config.Token, request.Config.Roots)
 		if e != nil {
 			return nil, e
 		}

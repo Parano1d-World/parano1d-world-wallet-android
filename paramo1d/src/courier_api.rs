@@ -159,6 +159,14 @@ pub fn dispatch(request: &Value) -> Result<Value> {
             )?;
             Ok(json!({"data":serde_json::from_slice::<Value>(&plain)?}))
         }
+        "key_passphrase_derive" => {
+            // iOS 68 key passphrase: Argon2id, 64 MiB and 3 passes by default; the record's own header carries the cost.
+            let salt = hex::decode(text(request, "salt")?).context("Invalid passphrase salt")?;
+            let memory = request["memory_kib"].as_u64().filter(|m| (8192..=262_144).contains(m)).context("Invalid passphrase cost")?;
+            let passes = request["passes"].as_u64().filter(|p| (1..=10).contains(p)).context("Invalid passphrase cost")?;
+            let key = paramo1d_courier::passphrase_key(text(request, "passphrase")?, &salt, memory as u32, passes as u32)?;
+            Ok(json!({"key":hex::encode(&*key)}))
+        }
         "account_address" => {
             // iOS AccountsView: the address of account `index` under this master key (0 = the first account).
             let seed = seed(request)?;
@@ -770,6 +778,21 @@ mod ios_master_key_tests {
         let address = derive_address(&spend_secret(&[7u8; 32], 0)).to_bech32();
         assert_eq!(address, "o1lhhsuqy5d35c3zarhnuj7kpywrke5wwsr8ukc6x8y4dvhe38vs2qzg2759");
         assert_ne!(address, derive_address(&spend_secret(&[7u8; 32], 1)).to_bech32());
+    }
+    /// iOS 68 key passphrase: the same passphrase and salt give the same key; anything else differs; bounds hold.
+    #[test]
+    fn key_passphrase_derive_is_stable_and_bounded() {
+        let salt = "11".repeat(32);
+        let ask = |p: &str, s: &str, m: u64, n: u64| dispatch(&serde_json::json!({"op":"key_passphrase_derive","passphrase":p,"salt":s,"memory_kib":m,"passes":n}));
+        let a = ask("correct horse battery", &salt, 8192, 1).unwrap();
+        assert_eq!(a["key"].as_str().unwrap().len(), 64);
+        assert_eq!(a, ask("correct horse battery", &salt, 8192, 1).unwrap());
+        assert_ne!(a, ask("correct horse battery!", &salt, 8192, 1).unwrap());
+        assert_ne!(a, ask("correct horse battery", &"22".repeat(32), 8192, 1).unwrap());
+        assert!(ask("short", &salt, 8192, 1).is_err());
+        assert!(ask("correct horse battery", "11", 8192, 1).is_err());
+        assert!(ask("correct horse battery", &salt, 1024, 1).is_err());
+        assert!(ask("correct horse battery", &salt, 8192, 50).is_err());
     }
     /// Wallets and accounts: account N of a master key is spend_secret(master, N), like iOS AccountsView.
     #[test]

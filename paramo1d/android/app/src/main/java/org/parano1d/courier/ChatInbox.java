@@ -131,6 +131,15 @@ final class ChatInbox {
         if (blocked(data, sender)) return DROP;
         return accepted(data, sender) ? ACCEPT : REQUEST;
     }
+    /** Whether this person has already sent a message that is saved in chat. */
+    static boolean hasReceivedFrom(JSONObject data, String sender) {
+        JSONArray list = data.optJSONArray("messages");
+        for (int i = 0; list != null && i < list.length(); i++) {
+            JSONObject m = list.optJSONObject(i);
+            if (m != null && ("d:" + sender).equals(m.optString("chat")) && m.optJSONObject("sender") != null && sender.equals(m.optJSONObject("sender").optString("id"))) return true;
+        }
+        return false;
+    }
     static void accept(JSONObject data, String sender) throws Exception {
         if (sender.isEmpty() || sender.equals(ownId(data))) return;
         JSONArray list = array(data, "accepted_senders");

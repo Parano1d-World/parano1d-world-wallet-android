@@ -176,8 +176,11 @@ function applyTheme() {
   vpnButton.setAttribute('aria-checked', String(vpnOn));
   vpnButton.dataset.status = vpnStatus;
   vpnButton.disabled = !!vpnButton.switching || !!state?.chain?.running && !state?.chain?.automatic;
-  const vpnDescription = {off:'Off. Uses your normal phone connection.',connecting:'On. Connecting the protected channel.',connected:'On. Protected channel connected. Only Parano1d uses it.',unavailable:'On. Protected channel is unavailable. Open Connections for details.'}[vpnStatus];
-  vpnButton.title = `App VPN · ${vpnDescription}`;
+  const vpnDescription = !state?.my_vpn?.saved && !vpnOn ? 'Not set up. Tap to use your own VPN for the wallet’s traffic.'
+    : protection.system_vpn ? 'VPN active: your phone’s own VPN carries the wallet’s traffic.'
+    : protection.direct ? 'On. Your VPN is down; the wallet is connecting directly until it’s back.'
+    : {off:'Off. Uses your normal phone connection.',connecting:'On. Connecting to your VPN.',connected:'On. Connected through your VPN. Only Parano1d uses it.',unavailable:'On. Your VPN is unavailable. Open Connections for details.'}[vpnStatus];
+  vpnButton.title = `My VPN · ${vpnDescription}`;
   $('vpn-description').textContent = vpnDescription;
   document.querySelector('meta[name="theme-color"]').content = paranoid ? '#ff9b36' : '#00ff80';
 }
@@ -199,7 +202,7 @@ function autoVerifyReceipts() {
 function render() {
   setTimeout(autoVerifyReceipts, 0);
   if (tapView && $('modal').open) try { tapView(); } catch { }
-  if (typeof ColdWalletUI !== 'undefined' && $('modal').open && $('modal').dataset.kind === 'COLD WALLET') try { ColdWalletUI.draw(); } catch { }
+  if (typeof ColdWalletUI !== 'undefined') try { ColdWalletUI.home(); if ($('modal').open && $('modal').dataset.kind === 'COLD WALLET') ColdWalletUI.draw(); } catch { }
   applyTheme();
   try { Avatars.observe(state?.messages); } catch { }
   // Wallet setup (iOS WalletSetupView): Create / Import / Watch. Stays open on "Your wallet is ready." until Open wallet.
@@ -273,17 +276,80 @@ function maybeSuggestVpn() {
   if(!state?.profile || !help?.recommend_vpn || !help.id || shownVpnHelp.has(help.id) || state.protection?.enabled || state.protection?.checking || state.protection?.connected || (state.nearby?.peers||[]).length || document.hidden || $('modal').open || document.activeElement?.matches('input,textarea')) return;
   shownVpnHelp.add(help.id);
   native('vpn_help_seen',{id:help.id}).catch(() => {});
-  const connect=element('button',{class:'primary-button',text:'Turn on App VPN',onclick:()=>run(connect,async()=>{
-    state=await native('protection_enable');$('modal').close();render();toast(state.protection?.connected?'App VPN connected.':'App VPN on. Connecting…');
+  const connect=element('button',{class:'primary-button',text:state.my_vpn?.saved?'Use my VPN':'Set up my VPN',onclick:()=>run(connect,async()=>{
+    if(!state.my_vpn?.saved){$('modal').close();MyVpn.show();return;}
+    state=await native('protection_enable');$('modal').close();render();toast(MyVpn.toastText());
   })});
   const later=element('button',{class:'outline-button',text:'Not now',onclick:()=>$('modal').close()});
   const text=help.issue==='wallet'
-    ? 'Your phone has internet, but your wallet is waiting too long for a network response. Try App VPN. It may help on restricted connections and only applies to Parano1d. Your wallet check will resume through it.'
-    : 'Your phone has internet, but Parano1d cannot connect. App VPN may help on restricted connections. Only Parano1d uses it.';
+    ? 'Your phone has internet, but your wallet is waiting too long for a network response. Try your own VPN. It may help on restricted connections and only applies to Parano1d. Your wallet check will resume through it.'
+    : 'Your phone has internet, but Parano1d cannot connect. Your own VPN may help on restricted connections. Only Parano1d uses it.';
   modal('Having trouble connecting?',[element('p',{text}),connect,later],'CONNECTION HELP');
 }
 
+// ---- Bring-your-own VPN (owner, 6 Dec): no server of ours. The person imports their own provider's WireGuard
+// configuration; only the wallet's traffic uses it. Its private key stays in native storage and never comes back here.
+const MyVpn = (() => {
+  const info = () => state?.my_vpn || {};
+  const on = () => !!(state?.protection?.enabled || state?.protection?.checking || state?.protection?.connected);
+  let scanId = null, hooked = false;
+  // The QR is imported natively; only "imported" comes back here. Hooked at first use, after app.js has set the
+  // default handler and mining.js / cold-wallet.js have wrapped it.
+  function hook() {
+    if (hooked) return; hooked = true;
+    const original = window.paramo1dScanResult;
+    window.paramo1dScanResult = result => {
+      if (!scanId || result?.scan_id !== scanId) return original?.(result);
+      scanId = null;
+      if (result.cancelled) return;
+      if (result.error) { toast(explainError(result.error)); return; }
+      if (result.kind === 'vpn' && result.imported) { toast('VPN configuration imported.'); if ($('modal').open) $('modal').close(); show(); }
+    };
+  }
+  const WORDING = 'Your VPN provider can see the traffic your mobile carrier or Wi-Fi would otherwise see. A VPN doesn’t make you anonymous.';
+  function toastText() { const p = state?.protection || {}; return p.connected ? 'My VPN connected. Only Parano1d uses it.' : p.system_vpn ? 'VPN active: your phone’s own VPN already carries the wallet’s traffic.' : 'My VPN on. Connecting…'; }
+  async function importText(text, button) {
+    await run(button, async () => { state = await native('vpn_import', { text }); render(); $('modal').close(); toast('VPN configuration imported.'); show(); });
+  }
+  function show() {
+    const v = info(), nodes = [];
+    if (!v.saved) {
+      nodes.push(element('p', { text: 'Use your own VPN for the wallet’s traffic. Import the WireGuard configuration your VPN provider gives you. Parano1d runs no VPN server and recommends none.' }));
+      const box = element('textarea', { class: 'vpn-paste', id: 'vpn-paste', rows: '6', placeholder: '[Interface]\nPrivateKey = …\n\n[Peer]\n…', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false' });
+      const paste = element('button', { class: 'primary-button', id: 'vpn-import', text: 'Import pasted configuration', onclick: (event) => { const text = box.value; box.value = ''; importText(text, event.currentTarget); } });
+      const file = element('button', { class: 'outline-button', id: 'vpn-file', text: 'Choose a .conf file', onclick: () => run(null, async () => { await native('vpn_import_file'); }) });
+      const scan = element('button', { class: 'outline-button', id: 'vpn-scan', text: 'Scan the provider’s QR', onclick: () => {
+        if (scanId) return; hook(); scanId = String(Date.now() % 1e12);
+        native('scan_qr', { kind: 'vpn', scan_id: scanId }).catch(error => { scanId = null; toast(explainError(error.message)); });
+      } });
+      nodes.push(box, paste, file, scan);
+    } else {
+      nodes.push(element('div', { class: 'review-row' }, element('span', { text: 'Server' }), element('strong', { id: 'vpn-server', text: v.summary?.server || '' })));
+      nodes.push(element('div', { class: 'review-row' }, element('span', { text: 'Use my VPN' }), connectionToggle('Use my VPN', on(), async () => { state = await native(on() ? 'protection_disable' : 'protection_enable'); render(); $('modal').close(); show(); toast(on() ? toastText() : 'My VPN off.'); })));
+      nodes.push(element('div', { class: 'review-row' }, element('span', { text: 'Block wallet traffic when my VPN is down' }), connectionToggle('Block wallet traffic when my VPN is down', !!v.block_when_down, async () => { state = await native('vpn_block_when_down', { enabled: !v.block_when_down }); render(); $('modal').close(); show(); })));
+      nodes.push(element('p', { class: 'card-note', text: v.block_when_down ? 'On: if your VPN drops, nothing goes out directly until it’s back.' : 'Off: if your VPN drops, the app says so and connects directly until it’s back.' }));
+      if (state?.protection?.problem) nodes.push(element('p', { class: 'danger', id: 'vpn-problem', text: state.protection.problem }));
+      nodes.push(element('button', { class: 'outline-button danger', id: 'vpn-remove', text: 'Remove my VPN', onclick: (event) => run(event.currentTarget, async () => { state = await native('vpn_remove'); render(); $('modal').close(); toast('Your VPN configuration was erased from this phone.'); }) }));
+    }
+    if (v.system_vpn) nodes.push(element('p', { class: 'card-note mint', id: 'vpn-system', text: 'VPN active: your phone already has a VPN on, so Parano1d doesn’t start a second one.' }));
+    nodes.push(element('p', { class: 'card-note', text: WORDING }), element('p', { class: 'card-note', text: 'The configuration holds a private key. It stays encrypted on this phone, never in backups, exports, logs or reports. Parano1d mode keeps working with or without it.' }));
+    modal('My VPN', nodes, 'CONNECTION');
+  }
+  function card(protection, online) {
+    const v = info(), isOn = on();
+    const toggle = connectionToggle('Use my VPN', isOn, async () => { if (!isOn && !v.saved) { MyVpn.show(); return; } state = await native(isOn ? 'protection_disable' : 'protection_enable'); render(); });
+    toggle.disabled = !!state.chain?.running && !state.chain?.automatic;
+    const detail = !v.saved ? 'Not set up · use your own VPN for the wallet’s traffic' : protection.checking ? 'On · connecting…' : isOn ? (online && protection.connected ? 'On · connected' : protection.system_vpn ? 'VPN active (your phone’s VPN)' : protection.direct ? 'On · your VPN is down · connecting directly' : 'On · waiting for your VPN') : 'Off · using your normal connection';
+    const section = element('section', { class: 'connection-card' }, element('div', { class: 'connection-card-heading' }, element('strong', { text: 'My VPN' }), toggle),
+      element('p', { class: 'connection-detail', id: 'my-vpn-detail', text: detail }), element('p', { text: 'Your own VPN. Only Parano1d uses it.' }),
+      element('button', { class: 'text-button', id: 'my-vpn-open', text: v.saved ? 'VPN settings' : 'Set up my VPN', onclick: () => { $('modal').close(); show(); } }));
+    if (protection.problem) section.append(element('p', { class: 'danger', text: protection.problem }));
+    return section;
+  }
+  return Object.freeze({ show, card, toastText });
+})();
 function renderConnection() {
+  if (state?.my_vpn?.notice) { const notice = state.my_vpn.notice; delete state.my_vpn.notice; toast(notice); if (notice === 'VPN configuration imported.' && $('modal').open && $('modal').dataset.kind === 'CONNECTION') { $('modal').close(); MyVpn.show(); } }
   const online = !!state?.connection?.online;
   const nearby = (state?.nearby?.peers || []).length > 0;
   const status = state?.protection?.checking || !online && state?.connection?.checking ? 'connecting' : online ? 'online' : nearby ? 'nearby' : 'offline';
@@ -461,7 +527,7 @@ async function sharePrepared(txid) { if(state?.community_paused) return; await r
 
 // iOS 188 item 52: while there's no verified or saved verified balance, show the public explorer's balance,
 // labelled "ESTIMATE · VERIFYING". Display only: kept in memory for at most 10 minutes, refetched at most once a
-// minute, off in Parano1d mode, with App VPN and offline. Sending, tokens and NFTs still wait for the verified State.
+// minute, off in Parano1d mode, with My VPN and offline. Sending, tokens and NFTs still wait for the verified State.
 let explorerEstimate = null, explorerEstimateAt = 0, explorerEstimateLoading = false;
 function estimateAllowed() { return !!state?.profile?.address && !state.chain?.balance && !state.paranoid_mode && !state.protection?.enabled && state.connection?.online !== false; }
 function currentEstimate() {
@@ -613,7 +679,7 @@ function renderWallet() {
   const peerScan = !!state.paranoid_mode && state.node?.phase === 'finding_coins' && !!state.chain?.running;
   const reconnecting = !!state.protection?.checking;
   const busy = reconnecting || !!state.chain?.running && !state.chain?.automatic || walletBusy || verifying || peerScan;
-  const nodeText = reconnecting ? 'Connecting App VPN…' : peerScan ? 'Finding your coins…' : busy ? verifying ? state.paranoid_mode ? 'Checking your wallet…' : 'Checking a balance change…' : 'Checking for payments…' : state.chain?.retrying ? 'Wallet will retry' : state.node?.phase === 'starting' ? 'Connecting…' : state.chain?.height ? state.connection?.online ? 'Wallet ready' : 'Saved balance' : 'Preparing your wallet…';
+  const nodeText = reconnecting ? 'Connecting your VPN…' : peerScan ? 'Finding your coins…' : busy ? verifying ? state.paranoid_mode ? 'Checking your wallet…' : 'Checking a balance change…' : 'Checking for payments…' : state.chain?.retrying ? 'Wallet will retry' : state.node?.phase === 'starting' ? 'Connecting…' : state.chain?.height ? state.connection?.online ? 'Wallet ready' : 'Saved balance' : 'Preparing your wallet…';
   // the design notes: only the chip's icon turns while the phone is synchronizing; it stops and turns
   // into a green check once Synced. Offline and "needs attention" never spin. No page-level loader for the sync.
   // iOS 229 badge (owner: "syncing or synced accurate to what should be getting done"): Synced = verified within the
@@ -627,7 +693,7 @@ function renderWallet() {
   $('node-status').setAttribute('aria-label', `On-device node: ${badge}${busy && !synced ? ` · ${nodeText}` : ''}`);
   $('sync-button').disabled = busy || !!state.offline;
   $('sync-button').textContent = reconnecting ? 'Connecting…' : peerScan ? 'Finding coins…' : busy ? verifying ? 'Updating…' : 'Checking…' : 'Update balance';
-  $('balance-description').textContent = reconnecting ? 'Your wallet check will resume when App VPN connects.' : peerScan ? state.chain?.height ? 'Refreshing your saved wallet. You can keep chatting.' : 'First direct P2P check. You can keep chatting.' : busy ? verifying ? 'Verifying a change to your balance. You can keep chatting.' : 'Checking for new payments. You can keep chatting.' : !state.chain?.height ? 'Open your wallet online before making your first payment.' : !state.connection?.online ? 'Saved balance. Reconnect to check for changes.' : renewing ? 'Keeping payments ready in the background.' : state.chain?.retrying ? 'Showing your saved balance. Wallet updates will retry.' : 'Balance updates automatically.';
+  $('balance-description').textContent = reconnecting ? 'Your wallet check will resume when My VPN connects.' : peerScan ? state.chain?.height ? 'Refreshing your saved wallet. You can keep chatting.' : 'First direct P2P check. You can keep chatting.' : busy ? verifying ? 'Verifying a change to your balance. You can keep chatting.' : 'Checking for new payments. You can keep chatting.' : !state.chain?.height ? 'Open your wallet online before making your first payment.' : !state.connection?.online ? 'Saved balance. Reconnect to check for changes.' : renewing ? 'Keeping payments ready in the background.' : state.chain?.retrying ? 'Showing your saved balance. Wallet updates will retry.' : 'Balance updates automatically.';
   if (state.offline) $('balance-description').textContent = 'Offline mode is on. This is the last balance this phone verified. Turn Offline mode off in Settings › Network to check again.';
   else if (estimate) $('balance-description').textContent = 'From the public explorer while this device verifies the chain. Sending waits for the verified balance.';
   const setup = $('wallet-setup'); setup.replaceChildren();
@@ -708,9 +774,11 @@ window.paramo1dScanResult = result => {
 
 function showContact(peer) {
   if (peer.id === state.profile.id) { showInvite(); return; }
-  const button = element('button', { class: 'primary-button', text: 'Message ↗', onclick: () => run(button, async () => {
-    state = await native('add_contact', { contact: peer }); $('modal').close(); await openChat(`d:${peer.id}`);
-  }) });
+  // iOS 58: existing contacts keep Message; anyone else from #parano1d gets Request private chat (they accept first).
+  const isContact = (state.contacts || []).some(c => c.id === peer.id);
+  const button = isContact ? element('button', { class: 'primary-button', text: 'Message ↗', onclick: () => run(button, async () => {
+    $('modal').close(); await openChat(`d:${peer.id}`);
+  }) }) : element('div', { class: 'member-request' }, ...ChatRequests.memberActions(peer, () => showContact(peer)));
   modal(peer.name, [element('div', { class: 'contact-head' }, WarriorAvatar.node(peer.id, peer.name), element('strong', { text: peer.name }), Favorites.button(peer, () => showContact(peer))),
     button,
     peer.address ? element('button', { class: 'outline-button', id: 'contact-save-address', text: 'Name address and choose icon', onclick: () => AddressBook.save(peer.address, peer.id, () => showContact(peer)) }) : '',
@@ -944,7 +1012,16 @@ const TokenSafety = (() => {
     'ԁ': 'd', 'ɗ': 'd', 'ո': 'n', 'п': 'n', 'η': 'n', 'а': 'a', 'α': 'a', 'р': 'p', 'ρ': 'p', 'г': 'r' };
   const EXTRA_HIDDEN = new Set([0x115F, 0x1160, 0x3164, 0xFFA0, 0x2800]);
   const hidden = ch => /[\p{Cf}\p{Cc}\p{Co}\p{Cn}\p{Cs}]/u.test(ch) || EXTRA_HIDDEN.has(ch.codePointAt(0));
-  function cleaned(name) { let text = '', had = false; for (const ch of String(name ?? '')) { if (hidden(ch)) had = true; else text += ch; } return { text, had }; }
+  // A zero-width joiner between two emoji builds one emoji (family, profession, flag): kept, unmarked (iOS 65 review).
+  const emoji = ch => !!ch && (/\p{Emoji_Presentation}|\p{Extended_Pictographic}/u.test(ch) || ch === '\uFE0F' || /[\u{1F3FB}-\u{1F3FF}]/u.test(ch));
+  function cleaned(name) {
+    const all = [...String(name ?? '')]; let text = '', had = false;
+    all.forEach((ch, i) => {
+      if (ch === '\u200D' && i > 0 && i + 1 < all.length && emoji(all[i - 1]) && emoji(all[i + 1])) { text += ch; return; }
+      if (hidden(ch)) had = true; else text += ch;
+    });
+    return { text, had };
+  }
   function imitatesNOID(name) {
     const folded = cleaned(name).text.normalize('NFKC').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
     let letters = '';
@@ -965,14 +1042,21 @@ const TokenSafety = (() => {
 const DuplicateSend = (() => {
   const KEY = 'send.recent.v1', WINDOW_MS = 600000, acknowledged = new Set();
   const key = (to, amount) => `${to}|${amount}`;
-  function entries() { try { const v = JSON.parse(localStorage.getItem(KEY) || '[]'); return Array.isArray(v) ? v : []; } catch { return []; } }
+  /** Only entries from the last 10 minutes. Older ones are removed from storage when read (iOS 65 review), so
+   *  recipients and amounts don't linger on the phone after the check no longer needs them. */
+  function entries(now = Date.now()) {
+    let list; try { const v = JSON.parse(localStorage.getItem(KEY) || '[]'); list = Array.isArray(v) ? v : []; } catch { list = []; }
+    const fresh = list.filter(e => now - e.at < WINDOW_MS && e.at <= now + 60000);
+    try { if (!fresh.length) localStorage.removeItem(KEY); else if (fresh.length !== list.length) localStorage.setItem(KEY, JSON.stringify(fresh)); } catch { }
+    return fresh;
+  }
   function record(to, amount, at = Date.now()) {
     if (!to || !/^\d+$/.test(String(amount))) return;
     const list = entries().filter(e => at - e.at < WINDOW_MS && e.at <= at);
     list.unshift({ to, amount: String(amount), at });
     try { localStorage.setItem(KEY, JSON.stringify(list.slice(0, 20))); } catch { }
   }
-  function match(to, amount, now = Date.now(), list = entries()) {
+  function match(to, amount, now = Date.now(), list = entries(now)) {
     if (amount == null) return null;
     const e = list.find(x => x.to === to && x.amount === String(amount)); if (!e) return null;
     const age = now - e.at; if (age < 0 || age >= WINDOW_MS) return null;
@@ -1169,8 +1253,8 @@ function showPrivacy() {
     panel('Your keys stay on this phone', 'Your master key is created on this phone and saved encrypted with an Android Keystore key, behind your wallet PIN or fingerprint. It is never sent to us. We cannot recover it, so keep your backup safe. The watch holds no keys.'),
     panel('No accounts, no analytics', 'There is no sign-up and no tracking or advertising. The app does not collect analytics. Crash details are saved on this phone and reach us only if you choose to email one.'),
     panel('Public blockchain', 'NOID transactions are public. Amounts and addresses are visible on the chain to anyone; this app cannot hide on-chain activity.'),
-    panel('Network requests', `The on-device node talks directly to Parano1d peers. In Fast mode (the default), balance and payment lookups use the Parano1d World node (and the public node as a backup), which see your public address and IP address; this phone checks what they return. Parano1d mode uses peers only. If “Update in background” is on, the node also updates while charging on Wi-Fi. ${STORE_EDITION ? 'If you turn on Show artwork and names, token' : 'Token'} and NFT artwork and prices come from tradedata.parano1d.org, and the USD price from public price services (in Parano1d mode, only the Parano1d World feed); they see what is requested and your IP address. App VPN sends app traffic through the Parano1d relay instead of your normal connection.`),
-    typeof MiningUI !== 'undefined' ? panel('Mining', 'Mining runs on your own computers; this phone never mines. To show status and send Start or Stop, the phone talks to your computers through parano1dworld.com, signed with a key that stays on this phone. Mining alerts check your computers about every 15 minutes while the app is closed, only if you turn them on. None of this runs in Offline mode, and it pauses in the background while App VPN is on.') : '',
+    panel('Network requests', `The on-device node talks directly to Parano1d peers. In Fast mode (the default), balance and payment lookups use the Parano1d World node (and the public node as a backup), which see your public address and IP address; this phone checks what they return. Parano1d mode uses peers only. If “Update in background” is on, the node also updates while charging on Wi-Fi. ${STORE_EDITION ? 'If you turn on Show artwork and names, token' : 'Token'} and NFT artwork and prices come from tradedata.parano1d.org, and the USD price from public price services (in Parano1d mode, only the Parano1d World feed); they see what is requested and your IP address. My VPN sends the wallet’s traffic through your own VPN provider instead of your normal connection; Parano1d runs no VPN server.`),
+    typeof MiningUI !== 'undefined' ? panel('Mining', 'Mining runs on your own computers; this phone never mines. To show status and send Start or Stop, the phone talks to your computers through parano1dworld.com, signed with a key that stays on this phone. Mining alerts check your computers about every 15 minutes while the app is closed, only if you turn them on. None of this runs in Offline mode, and it pauses in the background while My VPN is on.') : '',
     panel('Private messages', `Messages are end-to-end encrypted between connected contacts. The chat relay (chat.parano1d.org) holds encrypted packets until delivery and sees sender and recipient chat identities and IP addresses, not message text. Alerts are created on this phone and never include message text. Posts in the public #parano1d room are not encrypted and anyone can read them. Bluetooth messaging is off unless you turn it on.`),
     panel('Permissions', 'Camera: scanning QR codes. Bluetooth: Bluetooth messaging, only when you turn it on. Notifications: payment, receipt and message alerts. Wallpaper: only when you choose Set as wallpaper.'),
     element('button', { class: 'primary-button', text: 'Read the full privacy policy', onclick: () => run(null, () => native('open_link', { url: 'https://parano1dworld.com/privacy' })) }),
@@ -1185,7 +1269,7 @@ function networkChecks() {
   const assetHeight = Number(assets?.holdings?.height || 0);
   return [
     ['Internet', state?.connection?.online ? ['green', 'Online.'] : ['red', 'Offline. Payments can be prepared from your saved balance and are sent when you reconnect.'], state?.connection?.online ? null : ['Connections', showConnections]],
-    ['App VPN', !vpn.enabled && !state?.protected_route ? ['green', 'Off. Wallet and chat use your normal connection.'] : vpn.connected ? ['green', 'Connected. App traffic goes through the tunnel.'] : ['orange', 'Connecting. Traffic waits for the tunnel instead of leaking outside it.'], vpn.connected || !vpn.enabled ? null : ['Connections', showConnections]],
+    ['My VPN', !vpn.enabled && !state?.protected_route ? ['green', 'Off. Wallet and chat use your normal connection.'] : vpn.connected ? ['green', 'Connected. The wallet’s traffic goes through your VPN.'] : vpn.system_vpn ? ['green', 'VPN active: your phone’s own VPN carries the wallet’s traffic.'] : vpn.direct ? ['orange', 'Your VPN is down. The wallet is connecting directly until it’s back.'] : vpn.blocked ? ['orange', 'Your VPN is down. Wallet traffic is blocked until it reconnects.'] : ['orange', 'Connecting. Traffic waits for your VPN instead of leaking outside it.'], vpn.connected || !vpn.enabled ? null : ['Connections', showConnections]],
     ['On-device node', height ? ['green', `Verified · block ${height.toLocaleString()} · checked ${ago(state?.chain?.checked_at_ms)}.`] : state?.chain?.running ? ['orange', 'Verifying the chain now. The first check takes a few minutes.'] : ['red', 'Not verified yet.'], height ? null : ['Verify now', () => run(null, async () => { state = await native('sync'); render(); showNetworkCheck(); })]],
     ['Peers and chain', state?.paranoid_mode ? (height ? ['green', 'Direct P2P: your wallet talks to Parano1d peers.'] : ['orange', 'Direct P2P: waiting for peers.']) : ['green', 'Fast data from your endpoint; your phone still verifies every balance.'], null],
     ['Tokens and NFTs', assets?.installed ? (height && assetHeight + 2 < height ? ['orange', `Verified at block ${assetHeight.toLocaleString()}, behind the chain.`] : ['green', `Verified at block ${assetHeight.toLocaleString()}.`]) : ['orange', 'Not set up on this phone yet.'], assets?.installed && !(height && assetHeight + 2 < height) ? null : ['Update tokens and NFTs', () => run(null, async () => { await native('asset_sync'); assetState.data = null; await loadAssets(); showNetworkCheck(); })]],
@@ -1534,7 +1618,7 @@ function renderBackgroundSetting() {
   const on = !!state.background_delivery;
   const toggle = connectionToggle('Receive with screen off', on, async () => { state = await native(on ? 'background_disable' : 'background_enable'); render(); });
   toggle.disabled = !!state.protection?.enabled;
-  const card = element('section', { class: 'connection-card' }, element('div', { class: 'connection-card-heading' }, cardTitle('bell', 'Background messages'), toggle), element('p', { text: state.protection?.enabled ? 'Kept on while App VPN is enabled.' : 'Keep receiving with the screen off. Shows a notification while on.' }));
+  const card = element('section', { class: 'connection-card' }, element('div', { class: 'connection-card-heading' }, cardTitle('bell', 'Background messages'), toggle), element('p', { text: state.protection?.enabled ? 'Kept on while My VPN is enabled.' : 'Keep receiving with the screen off. Shows a notification while on.' }));
   if (on && state.notifications_enabled === false) card.append(element('button', { class: 'outline-button', text: 'Allow notifications', onclick: () => run(null, () => native('notification_settings')) }));
   panel.replaceChildren(card);
 }
@@ -1550,7 +1634,7 @@ function renderNearbyPanel() {
   const title = online ? 'You are online' : peers.length ? 'Connected by Bluetooth' : trying ? 'Connecting to the internet…' : 'You are offline';
   const summary = online ? 'Messages send now.' : peers.length ? 'Messages travel through nearby phones.' : 'Messages stay saved until you connect.';
   const overview = element('div', { class: 'connection-overview', 'data-online': String(online) }, element('strong', { text: title }), element('p', { text: summary }));
-  const internet = element('section', { class: 'connection-card' }, element('div', { class: 'connection-card-heading' }, element('strong', { text: 'Internet' }), element('span', { class: 'connection-badge', 'data-active': String(online), text: online ? 'Connected' : trying ? 'Checking…' : 'Not connected' })), element('p', { text: online ? protection.connected ? 'Connected through App VPN.' : 'Using your normal phone connection.' : 'If your phone has internet but this app cannot connect, turn on App VPN below.' }));
+  const internet = element('section', { class: 'connection-card' }, element('div', { class: 'connection-card-heading' }, element('strong', { text: 'Internet' }), element('span', { class: 'connection-badge', 'data-active': String(online), text: online ? 'Connected' : trying ? 'Checking…' : 'Not connected' })), element('p', { text: online ? protection.connected ? 'Connected through My VPN.' : 'Using your normal phone connection.' : 'If your phone has internet but this app cannot connect, turn on My VPN below.' }));
   if (!online) {
     const retry = element('button', { class: 'outline-button', text: trying ? 'Checking connection…' : 'Try again', onclick: () => run(retry, async () => {
       if (!(state.settings?.relays || []).length) state = await native('settings', { relays: ['https://chat.parano1d.org'], rpc: state.settings?.rpc || '' });
@@ -1558,11 +1642,7 @@ function renderNearbyPanel() {
     }) });
     retry.disabled = trying; internet.append(retry);
   }
-  const vpnOn = !!(protection.enabled || protection.checking || protection.connected);
-  const vpnToggle = connectionToggle('App VPN', vpnOn, async () => { state = await native(vpnOn ? 'protection_disable' : 'protection_enable'); render(); });
-  vpnToggle.disabled = !!state.chain?.running && !state.chain?.automatic;
-  const vpn = element('section', { class: 'connection-card' }, element('div', { class: 'connection-card-heading' }, element('strong', { text: 'App VPN' }), vpnToggle), element('p', { class: 'connection-detail', text: protection.checking ? 'On · connecting…' : vpnOn ? online && protection.connected ? 'On · connected' : 'On · waiting for a connection' : 'Off · using your normal connection' }), element('p', { text: 'For restricted networks. Only Parano1d uses this VPN.' }));
-  if (protection.problem) vpn.append(element('p', { class: 'danger', text: protection.problem }));
+  const vpn = MyVpn.card(protection, online);
   if (state.chain?.running && !state.chain?.automatic) vpn.append(element('p', { text: 'Available after the current wallet check finishes.' }));
   const bluetooth = element('section', { class: 'connection-card' }, element('div', { class: 'connection-card-heading' }, element('strong', { text: 'Bluetooth' }), connectionToggle('Bluetooth messaging', !!nearby.enabled, async () => { state = await native(nearby.enabled ? 'nearby_stop' : 'nearby_start'); render(); })), element('p', { class: 'connection-detail', text: nearby.enabled ? peers.length ? `On · ${peers.length} phone${peers.length === 1 ? '' : 's'} connected` : 'On · no phone connected yet' : 'Off' }), element('p', { text: 'No internet needed. Enable on both phones.' }));
   if (nearby.enabled) {
@@ -1657,7 +1737,7 @@ function showBroadcastHelp() {
 // "Why is this unavailable?" notices with a fix button (like iOS): never a silently disabled control.
 function whyBlocked() {
   const notes = [], reconnecting = !!state?.protection?.checking;
-  if (reconnecting) notes.push(['Waiting for App VPN', 'Wallet traffic waits for the tunnel instead of leaking outside it.', 'Connections', showConnections]);
+  if (reconnecting) notes.push(['Waiting for My VPN', 'Wallet traffic waits for the tunnel instead of leaking outside it.', 'Connections', showConnections]);
   else if (!state?.connection?.online) notes.push(['You are offline', 'You can prepare a payment from the balance last verified on this phone; it is delivered when you reconnect or by a nearby phone.', 'Connections', showConnections]);
   if (state?.chain?.running && !state?.chain?.automatic) notes.push(['Wallet check in progress', 'Sending opens when the current check finishes. This usually takes under a minute.', '', null]);
   else if (!state?.chain?.height && !state?.chain?.balance_height) notes.push(['Balance not verified yet', 'Your phone must verify your balance once before it can sign a payment.', 'Update balance', () => { $('modal').close(); run(null, async () => { state = await native('sync'); render(); }); }]);
@@ -2014,7 +2094,7 @@ if (typeof GiftCardsUI !== 'undefined') GiftCardsUI.setup();
 $('compose').addEventListener('keydown', (event) => { if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && matchMedia('(min-width:761px)').matches) { event.preventDefault(); $('compose-form').requestSubmit(); } });
 document.querySelectorAll('[data-tab]').forEach((button) => button.addEventListener('click', () => selectTab(button.dataset.tab)));
 document.querySelectorAll('[data-chat]').forEach((button) => button.addEventListener('click', () => selectTab(button.dataset.chat)));
-// Paranoid mode, App VPN and the connection status live in the Home "Connection" card, like iOS settings rows.
+// Paranoid mode, My VPN and the connection status live in the Home "Connection" card, like iOS settings rows.
 ['connection', 'vpn-switch', 'vpn-description', 'paranoid-description'].forEach((id) => { const node = $(id); if (node) $('connection-strip').append(node); });
 document.querySelector('.masthead').prepend($('paranoid-switch'));
 $('lock-button').addEventListener('click', () => run(null, () => native('lock_now')));
@@ -2028,11 +2108,12 @@ $('vpn-switch').addEventListener('click', async () => {
   if (button.disabled) return;
   if (!state?.profile) { toast('Create or restore your identity first.'); return; }
   const on = !!(state.protection?.enabled || state.protection?.checking || state.protection?.connected);
+  if (!on && !state.my_vpn?.saved) { MyVpn.show(); return; } // bring your own VPN: import its configuration first
   button.switching = true; button.disabled = true;
   try {
     state = await native(on ? 'protection_disable' : 'protection_enable');
     render();
-    toast(on ? 'App VPN off. Using your normal connection.' : state.protection?.connected ? 'App VPN connected. Only Parano1d uses it.' : 'App VPN on. Connecting…');
+    toast(on ? 'My VPN off. Using your normal connection.' : MyVpn.toastText());
   } catch (error) { toast(explainError(error.message)); }
   finally { button.switching = false; render(); }
 });

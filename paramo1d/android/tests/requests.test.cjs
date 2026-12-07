@@ -19,7 +19,8 @@ async function extras(page) {
         { id: 'r2', created_ms: now - 30000, hidden: 'Contains a payment or payment request. Add this person as a contact to view it.' },
         { id: 'r3', created_ms: now - 10000, text: 'Private chat request withdrawn\n\nparamo1d://contact/withdrawn-fixture' }] };
       window.testOlder = [1, 2, 3].map(n => ({ id: 'old-' + n, chat: 'd:' + bob, sender: { id: bob, name: 'Bob' }, message: { type: 'text', text: 'Older note ' + n }, created_ms: now - 864e5 * (10 - n) }));
-      const summary = () => Object.entries(window.testRequests).map(([id, list]) => ({ id, name: 'Mallory', short: id.slice(0, 6), count: list.length, last_ms: now }));
+      const summary = () => Object.entries(window.testRequests).map(([id, list]) => ({ id, name: id === mallory ? 'Mallory' : 'Quinn', short: id.slice(0, 6), count: list.length, last_ms: now, kind: window.testKinds?.[id] || '' }));
+      window.publishRequests = () => publish();
       const publish = () => { testState.requests = summary(); testState.older_counts = { ['d:' + bob]: window.testOlder.length }; };
       publish();
       window.Paramo1d.request = (id, encoded) => {
@@ -27,7 +28,12 @@ async function extras(page) {
         const reply = result => queueMicrotask(() => window.paramo1dReply(id, { ok: true, result: JSON.parse(JSON.stringify(result)) }));
         if (request.op === 'asset_pending') return reply({ entries: [] });
         if (request.op === 'usd_quote') return reply({ usd: '0.094388', updated_ms: Date.now() - 60000 });
-        if (request.op === 'requests_open') return reply({ sender: request.sender, messages: window.testRequests[request.sender] || [] });
+        if (request.op === 'requests_open') return reply({ sender: request.sender, messages: window.testRequests[request.sender] || [], kind: window.testKinds?.[request.sender] || '' });
+        // iOS 58/60 chat requests: native checks the invitation; the mock keeps the lists the screens draw.
+        if (request.op === 'chat_request_send') { testState.chat_requests_sent = [{ id: request.card.id, name: request.card.name, sent_ms: Date.now() }, ...(testState.chat_requests_sent || [])]; window.lastNote = request.note; return reply(testState); }
+        if (request.op === 'chat_request_cancel') { testState.chat_requests_sent = (testState.chat_requests_sent || []).filter(r => r.id !== request.id); return reply({ ...testState, notice: 'Cancelled on this phone. They may still see your request until you’re back online.' }); }
+        if (request.op === 'chat_request_accept') { delete window.testRequests[request.sender]; publish(); testState.contacts = [...(testState.contacts || []), { id: request.sender, name: 'Quinn', address: 'o1quinn', box_key: 'q'.repeat(64) }]; return reply(testState); }
+        if (request.op === 'chat_requests_allow') { testState.allow_chat_requests = request.enabled; return reply(testState); }
         if (request.op === 'requests_delete' || request.op === 'requests_block') { delete window.testRequests[request.sender]; publish(); return reply(testState); }
         if (request.op === 'chat_older') return reply({ chat: request.chat, messages: window.testOlder });
         if (request.op === 'chat_older_delete') { window.testOlder = window.testOlder.filter(m => m.id !== request.id); publish(); return reply(testState); }
@@ -54,7 +60,7 @@ async function extras(page) {
     await page.evaluate(() => selectTab('direct'));
     const row = page.locator('.requests-row');
     await row.waitFor();
-    assert.match(await row.innerText(), /Message requests \(1\)/);
+    assert.match(await row.innerText(), /Requests \(1\)/);
     assert.equal(await page.locator('.requests-row .unread').count(), 0, 'requests have no unread badge');
     await page.screenshot({ path: path.join(output, 'requests-row-mobile.png') });
     await row.click();
@@ -71,6 +77,52 @@ async function extras(page) {
     await page.locator('#modal-content').getByRole('button', { name: 'Delete', exact: true }).click();
     await page.waitForFunction(() => !document.querySelector('.requests-row'));
     assert.ok((await page.evaluate(() => testCalls.map(c => c.op))).includes('requests_delete'));
+
+    // iOS 58/60 chat requests: a request shows as a card with Accept/Decline; Accept goes through native.
+    const QUINN = '44'.repeat(32);
+    await page.evaluate((q) => {
+      window.testRequests[q] = [{ id: 'q1', created_ms: Date.now(), text: 'Private chat request\n\nSaw your post about the miner.\n\nparamo1d://contact/quinn-fixture' }];
+      window.testKinds = { [q]: 'request' }; publishRequests(); paramo1dUpdate(JSON.parse(JSON.stringify(testState)));
+    }, QUINN);
+    await page.locator('.requests-row').click();
+    assert.match(await page.locator('#modal-content').innerText(), /Wants to chat privately/);
+    await page.locator('#modal-content .conversation-row', { hasText: 'Quinn' }).click();
+    await page.locator('#request-accept').waitFor();
+    const quinn = await page.locator('#modal-content').innerText();
+    assert.match(quinn, /Private chat request[\s\S]*Saw your post about the miner/); assert.doesNotMatch(quinn, /quinn-fixture/);
+    assert.match(quinn, /Decline/);
+    await page.locator('#request-accept').click();
+    await page.waitForFunction(() => testCalls.some(c => c.op === 'chat_request_accept'));
+    await page.waitForFunction(() => !document.querySelector('.requests-row'));
+    // A withdrawn request has no Accept.
+    await page.evaluate((q) => { window.testRequests[q] = [{ id: 'q2', created_ms: Date.now(), text: 'Private chat request withdrawn\n\nparamo1d://contact/quinn-fixture' }]; window.testKinds = { [q]: 'withdrawn' }; publishRequests(); paramo1dUpdate(JSON.parse(JSON.stringify(testState))); }, QUINN);
+    await page.locator('.requests-row').click();
+    await page.locator('#modal-content .conversation-row', { hasText: 'Quinn' }).click();
+    await page.locator('#modal-content').getByText('Withdrew their chat request').first().waitFor();
+    assert.equal(await page.locator('#request-accept').count(), 0, 'no Accept once withdrawn');
+    await page.locator('#modal-content').getByRole('button', { name: 'Delete', exact: true }).click();
+    await page.waitForFunction(() => !document.querySelector('.requests-row'));
+    // Member page in #parano1d: Request private chat with a note, then "Request sent" and Cancel (asks first).
+    const member = { id: '55'.repeat(32), name: 'Sky', address: 'o1skyfixture', box_key: 's'.repeat(64) };
+    await page.evaluate((m) => showContact(m), member);
+    await page.locator('#member-request').waitFor();
+    assert.equal(await page.locator('#modal-content').getByRole('button', { name: /Message/ }).count(), 0, 'non-contacts get a request, not Message');
+    await page.locator('#member-request-note').fill('Hi from the room');
+    await page.locator('#member-request').click();
+    await page.locator('#request-sent-note').waitFor();
+    assert.match(await page.locator('#request-sent-note').innerText(), /Request sent\. Waiting for Sky to accept\./);
+    assert.equal(await page.evaluate(() => window.lastNote), 'Hi from the room');
+    await page.evaluate(() => $('modal').close());
+    assert.match(await page.locator('.requests-row').innerText(), /Sent by you \(1\)/);
+    await page.locator('.requests-row').click();
+    await page.locator('#modal-content .sent-request', { hasText: 'Sky' }).getByRole('button', { name: 'Cancel' }).click();
+    await page.locator('#request-cancel-confirm').click();
+    await page.waitForFunction(() => testCalls.some(c => c.op === 'chat_request_cancel'));
+    await page.waitForFunction(() => !document.querySelector('.requests-row'));
+    // Settings → Chat: Allow chat requests (on by default).
+    await page.evaluate(() => openSettingsPage('chat'));
+    assert.match(await page.locator('#modal-content').innerText(), /Allow chat requests/);
+    await page.evaluate(() => $('modal').close());
 
     // Older messages (R1)
     await page.locator('.conversation-row').filter({ hasText: 'Bob' }).click();

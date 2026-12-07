@@ -598,6 +598,27 @@ struct Backup {
     nonce: String,
     ciphertext: String,
 }
+/// Key passphrase (iOS KeySeal parity, required to sign on a cold phone): a 32-byte key from the passphrase with
+/// Argon2id. The app seals the whole wallet record with it a second time. The cost is bounded so a damaged or crafted
+/// record can't make the phone hang.
+pub fn passphrase_key(passphrase: &str, salt: &[u8], memory_kib: u32, passes: u32) -> Result<Zeroizing<[u8; 32]>> {
+    use argon2::{Algorithm, Argon2, Params, Version};
+    ensure!(
+        passphrase.chars().count() >= 8 && passphrase.len() <= 1024,
+        "A key passphrase has at least 8 characters"
+    );
+    ensure!(salt.len() == 32, "Invalid passphrase salt");
+    ensure!(
+        (8192..=262_144).contains(&memory_kib) && (1..=10).contains(&passes),
+        "Invalid passphrase cost"
+    );
+    let params = Params::new(memory_kib, passes, 1, Some(32)).map_err(|_| anyhow::anyhow!("Invalid passphrase cost"))?;
+    let mut key = Zeroizing::new([0u8; 32]);
+    Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
+        .hash_password_into(passphrase.as_bytes(), salt, &mut *key)
+        .map_err(|_| anyhow::anyhow!("Passphrase derivation failed"))?;
+    Ok(key)
+}
 fn backup_key(password: &str, salt: &[u8; 16]) -> Result<Zeroizing<[u8; 32]>> {
     use argon2::{Algorithm, Argon2, Params, Version};
     ensure!(

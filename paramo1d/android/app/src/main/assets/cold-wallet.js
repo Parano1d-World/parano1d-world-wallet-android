@@ -16,23 +16,64 @@ const ColdWalletUI = (() => {
     if (qrCache.size > 1000) qrCache.clear();
     qrCache.set(text, svg); return svg;
   }
-  /** One QR code, or a loop at 0.18 s per frame when there are several (as on the iPhone). */
+  /** iOS 66: full brightness and no screen timeout while a code shows; restored when none is on screen. */
+  let bright = false, brightWatch = null;
+  function setBright(on) {
+    if (on === bright) return; bright = on; native('screen_bright', { on }).catch(() => { });
+    clearInterval(brightWatch);
+    if (on) brightWatch = setInterval(() => { if (!document.querySelector('.cold-qr') || document.hidden) setBright(false); }, 1000);
+  }
+  let slow = false;
+  /** One QR code, or a loop at 0.18 s per frame when there are several (as on the iPhone); "Slower" uses 0.36 s.
+   *  Frames are drawn at error-correction level L; a thin bar under the code shows the position in the loop. */
   function qrLoop(frames) {
     const box = element('div', { class: 'cold-qr', role: 'img', 'aria-label': 'QR code' });
     const parts = Array.isArray(frames) ? frames : [];
     if (!parts.length) { box.textContent = 'This is too large to show as a QR code.'; return box; }
     let index = 0; box.innerHTML = qrSvg(parts[0]);
-    clearInterval(loop);
-    if (parts.length > 1) loop = setInterval(() => { if (!box.isConnected) { clearInterval(loop); return; } index = (index + 1) % parts.length; box.innerHTML = qrSvg(parts[index]); }, 180);
+    clearInterval(loop); setBright(true);
+    const fill = element('span', { class: 'cold-qr-position-fill' }), bar = element('div', { class: 'cold-qr-position', 'aria-hidden': 'true' }, fill);
+    const paint = () => { fill.style.width = `${((index + 1) / parts.length) * 100}%`; };
+    const start = () => { clearInterval(loop); loop = setInterval(() => { if (!box.isConnected) { clearInterval(loop); return; } index = (index + 1) % parts.length; box.innerHTML = qrSvg(parts[index]); paint(); }, slow ? 360 : 180); };
     const wrap = element('div', { class: 'cold-qr-wrap' }, box);
-    if (parts.length > 1) wrap.append(element('p', { class: 'card-note', text: `Moving code · ${parts.length} parts. Hold the other phone steady until it finishes.` }));
+    if (parts.length > 1) {
+      paint(); start();
+      const speed = element('button', { class: 'text-button', id: 'cold-qr-slower', text: slow ? 'Faster' : 'Slower', onclick: () => { slow = !slow; speed.textContent = slow ? 'Faster' : 'Slower'; start(); } });
+      wrap.append(bar, element('p', { class: 'card-note', text: `Moving code · ${parts.length} parts. Hold the other phone steady until it finishes.` }), speed);
+    }
     return wrap;
+  }
+  /** First 7 and last 5 characters highlighted, so a swapped address is easy to spot (signer and watcher). */
+  function highlighted(address) {
+    const a = String(address || '');
+    if (a.length <= 12) return element('code', { class: 'cold-address', text: a });
+    return element('code', { class: 'cold-address' }, element('mark', { class: 'addr-mark', text: a.slice(0, 7) }), a.slice(7, -5), element('mark', { class: 'addr-mark', text: a.slice(-5) }));
   }
   // element() sets every attribute as given, so `disabled: false` would still disable: set the property instead.
   const coldButton = ({ disabled, ...attributes }) => { const b = element('button', attributes); b.disabled = !!disabled; return b; };
   const noid = raw => { try { return `${formatMicronoid(BigInt(raw))} NOID`; } catch { return '—'; } };
   const steps = (title, items) => settingsSection(title, element('ol', { class: 'cold-steps' }, ...items.map(t => element('li', { text: t }))));
   const message = () => [problem ? element('p', { class: 'cold-problem', text: problem }) : '', note ? element('p', { class: 'cold-note', text: note }) : ''];
+  /** iOS 68 key passphrase: required on a cold phone. Typed into a password field, sent once, then cleared. */
+  const passphraseField = (id, placeholder = 'Key passphrase') => element('input', { type: 'password', id, class: 'cold-passphrase', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', placeholder, 'aria-label': placeholder });
+  const takePassphrase = id => { const f = document.getElementById(id); const v = f ? f.value : ''; if (f) f.value = ''; return v; };
+  function sealSetup() {
+    const first = passphraseField('cold-seal-first', 'New key passphrase'), second = passphraseField('cold-seal-second', 'Type it again');
+    const set = coldButton({ class: 'primary-button', id: 'cold-seal-set', text: 'Set key passphrase', disabled: busy, onclick: e => {
+      if ([...first.value].length < 8) { problem = 'At least 8 characters. A few random words is strongest.'; draw(); return; }
+      if (first.value !== second.value) { problem = 'The two passphrases don’t match.'; draw(); return; }
+      second.value = ''; act(e.currentTarget, 'cold_passphrase_set', { passphrase: takePassphrase('cold-seal-first') });
+    } });
+    return settingsSection('Key passphrase (required to sign)',
+      element('p', { class: 'card-note', text: 'It seals this phone’s key a second time. You type it when the app opens and before every signature. Keep it apart from the paper backup: it can’t be recovered, only replaced by restoring from paper.' }),
+      first, second, set);
+  }
+  function sealRemove() {
+    return element('details', { id: 'cold-seal-remove' }, element('summary', { text: 'Remove key passphrase' }),
+      element('p', { class: 'card-note', text: 'This phone is no longer a cold phone. Removing the passphrase leaves only the phone’s own encryption.' }),
+      passphraseField('cold-seal-current', 'Current key passphrase'),
+      element('button', { class: 'outline-button', text: 'Remove key passphrase', onclick: e => act(e.currentTarget, 'cold_passphrase_remove', { passphrase: takePassphrase('cold-seal-current') }) }));
+  }
   async function act(button, op, args = {}) {
     problem = ''; note = '';
     await run(button, async () => {
@@ -65,12 +106,13 @@ const ColdWalletUI = (() => {
     return [
       element('p', { text: 'Keep savings on a spare phone that never goes online. It signs payments by QR code; your everyday phone sends them.' }),
       element('p', { class: 'card-note', text: 'The key never leaves the cold phone and never appears in a QR code.' }),
-      steps('On the spare phone', ['Reset the phone and install this app. Don’t create a wallet yet.', 'Turn on Airplane mode. Turn off Wi-Fi and Bluetooth. Keep it that way.', 'Create the wallet now, offline, and write down its master key on paper.', 'Open More, Cold wallet and choose “This is the cold signer”.']),
+      steps('On the spare phone', ['Reset the phone and install this app. Don’t create a wallet yet.', 'Turn on Airplane mode. Turn off Wi-Fi and Bluetooth. Keep it that way.', 'Create the wallet now, offline, and write down its master key on paper.', 'Open More, Cold wallet and choose “This is the cold phone”, then set its key passphrase.']),
       steps('On your everyday phone', ['Open More, Cold wallet and choose “Watch a cold wallet”.', 'Scan the address code the cold phone shows.', 'To send: prepare the payment here, scan it with the cold phone, approve there, then scan its answer here.']),
-      coldButton({ class: 'primary-button', id: 'cold-be-signer', text: 'This is the cold signer', disabled: !canSign, onclick: e => act(e.currentTarget, 'cold_role', { role: 'signer' }) }),
+      coldButton({ class: 'primary-button', id: 'cold-be-signer', text: 'This is the cold phone', disabled: !canSign, onclick: e => act(e.currentTarget, 'cold_role', { role: 'signer' }) }),
       canSign ? '' : element('p', { class: 'cold-problem', text: 'To choose this, the phone must be offline: Airplane mode on, Wi-Fi and Bluetooth off.' }),
       element('button', { class: 'outline-button', id: 'cold-be-watcher', text: 'Watch a cold wallet', onclick: e => act(e.currentTarget, 'cold_role', { role: 'watch' }) }),
-      element('p', { class: 'card-note', text: 'A phone’s radios are switched off, not removed, so this is below a dedicated hardware wallet. It is the strongest option available for NOID.' })];
+      element('p', { class: 'card-note', text: 'A phone’s radios are switched off, not removed, so this is below a dedicated hardware wallet. It is the strongest option available for NOID.' }),
+      cold().sealed ? sealRemove() : '', ...message()];
   }
   function signer() {
     const c = cold(), offline = !!c.offline;
@@ -84,22 +126,28 @@ const ColdWalletUI = (() => {
     } else if (c.review) {
       const r = c.review;
       nodes.push(settingsSection('Check this payment',
-        element('p', {}, element('small', { text: 'To' }), element('code', { class: 'cold-address', text: r.to })),
-        element('p', { text: `Amount: ${noid(r.amount_micronoid)}` }), element('p', { text: `Network fee: ${noid(r.fee_micronoid)}` }),
+        element('p', { class: 'cold-amount', id: 'cold-review-amount', text: noid(r.amount_micronoid) }),
+        element('p', {}, element('small', { text: 'To ' }), highlighted(r.to)),
+        element('p', { text: `Network fee: ${noid(r.fee_micronoid)}` }),
+        element('p', { id: 'cold-review-total' }, element('strong', { text: `Total leaving this wallet: ${(() => { try { return noid(String(BigInt(r.amount_micronoid) + BigInt(r.fee_micronoid))); } catch { return '—'; } })()}` })),
         element('p', { class: 'card-note', text: 'Change returns to this wallet. Compare the address with your everyday phone before you approve.' }),
-        coldButton({ class: 'primary-button', id: 'cold-approve', text: 'Approve and sign', disabled: !offline || busy, onclick: e => act(e.currentTarget, 'cold_sign') }),
+        c.already_signed_ms ? element('p', { class: 'cold-problem', id: 'cold-already-signed', text: `You already signed this exact payment on ${new Date(c.already_signed_ms).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}. Signing it again can’t pay twice, but check your everyday phone before you do.` }) : '',
+        c.sealed ? passphraseField('cold-sign-passphrase', 'Key passphrase') : element('p', { class: 'cold-problem', text: 'Set a key passphrase first. A cold phone needs one to sign.' }),
+        coldButton({ class: 'primary-button', id: 'cold-approve', text: 'Approve and sign', disabled: !offline || busy || !c.sealed, onclick: e => act(e.currentTarget, 'cold_sign', { passphrase: takePassphrase('cold-sign-passphrase') }) }),
         element('button', { class: 'outline-button', text: 'Cancel', onclick: e => act(e.currentTarget, 'cold_cancel') })));
     } else {
-      nodes.push(coldButton({ class: 'primary-button', id: 'cold-scan-request', text: 'Sign a payment', disabled: !offline || !c.backed_up, onclick: () => scan('request', 'Point the camera at the code on your everyday phone.') }));
+      nodes.push(coldButton({ class: 'primary-button', id: 'cold-scan-request', text: 'Sign a payment', disabled: !offline || !c.backed_up || !c.sealed, onclick: () => scan('request', 'Point the camera at the code on your everyday phone.') }));
       if (!c.backed_up) nodes.push(element('p', { class: 'cold-problem', text: 'Confirm your paper backup first.' }));
+      if (!c.sealed) nodes.push(sealSetup());
       if (c.address_frames) nodes.push(settingsSection('This cold wallet’s address', qrLoop(c.address_frames), element('code', { class: 'cold-address', text: c.address || '' }),
         element('p', { class: 'card-note', text: 'Scan this once with your everyday phone (More, Cold wallet, Watch a cold wallet).' })));
     }
     nodes.push(...message());
     if ((c.signed || []).length) nodes.push(settingsSection('Signed on this phone', ...c.signed.map(s => element('p', {}, element('strong', { text: noid(s.amount) }), element('small', { text: ` ${short(s.to)} · ${new Date(s.date_ms).toLocaleString('en')}` }))),
       element('p', { class: 'card-note', text: 'Signing isn’t sending. Your everyday phone shows whether a payment confirmed.' })));
-    nodes.push(element('button', { class: 'text-button', text: 'Stop using this phone as a cold signer', onclick: e => act(e.currentTarget, 'cold_role', { role: '' }) }),
-      element('p', { class: 'card-note', text: 'Before any app or Android update: check your paper backup, remove the wallet from this phone, update, go offline again, then restore from paper.' }));
+    nodes.push(element('button', { class: 'text-button', id: 'cold-stop', text: 'Stop cold mode', onclick: e => act(e.currentTarget, 'cold_role', { role: '' }) }),
+      element('p', { class: 'card-note', text: 'Stopping returns the full app; Offline mode stays on until you turn it off in Settings. Go offline first.' }),
+      element('p', { class: 'card-note', text: 'Update only for a security fix. Before any app or Android update: check your paper backup, tap Stop above, remove the wallet from this phone, update, go offline again, then restore from paper.' }));
     return nodes;
   }
   function watcher() {
@@ -115,13 +163,17 @@ const ColdWalletUI = (() => {
     const p = c.pending;
     if (!p) {
       const to = field('Recipient address', { placeholder: 'o1…' }), amount = field('Amount in NOID', { placeholder: '0.00' }); amount.input.inputMode = 'decimal';
-      nodes.push(settingsSection('Send from the cold wallet', to.label, amount.label,
-        coldButton({ class: 'primary-button', id: 'cold-prepare', text: 'Prepare payment', disabled: !!state?.offline, onclick: e => act(e.currentTarget, 'cold_prepare', { to: to.input.value.trim(), amount: amount.input.value.trim() }) }),
+      // iOS 65: Send everything moves the whole balance minus the fee (to move savings to a new cold wallet).
+      const all = element('input', { type: 'checkbox', id: 'cold-send-all' });
+      const allNote = element('p', { class: 'card-note', hidden: true, text: 'Moves the whole balance, minus the network fee. Use this to move savings to a new cold wallet.' });
+      all.addEventListener('change', () => { amount.label.hidden = all.checked; allNote.hidden = !all.checked; });
+      nodes.push(settingsSection('Send from the cold wallet', to.label, element('label', { class: 'cold-check' }, all, ' Send everything'), allNote, amount.label,
+        coldButton({ class: 'primary-button', id: 'cold-prepare', text: 'Prepare payment', disabled: !!state?.offline, onclick: e => act(e.currentTarget, 'cold_prepare', all.checked ? { to: to.input.value.trim(), all: true } : { to: to.input.value.trim(), amount: amount.input.value.trim() }) }),
         state?.offline ? element('p', { class: 'cold-problem', text: 'This phone is in Offline mode. Go online to prepare and send.' }) : ''));
     } else {
       const tip = Number(state?.chain?.height || 0), left = p.through && tip ? Math.max(0, Math.floor((Number(p.through) - tip) * 30 / 60)) : null;
       nodes.push(settingsSection('1. Scan this with the cold phone', qrLoop(p.frames),
-        element('p', {}, element('small', { text: 'To ' }), element('code', { class: 'cold-address', text: p.to })),
+        element('p', {}, element('small', { text: 'To ' }), highlighted(p.to)),
         element('p', { text: `Amount: ${noid(p.amount)} · Network fee: ${noid(p.fee)}` }),
         left == null ? '' : element('p', { class: left < 10 ? 'cold-problem' : 'card-note', text: `Finish within about ${left} minutes, or prepare it again.` })),
         settingsSection('2. Then scan the cold phone’s answer',
@@ -132,7 +184,35 @@ const ColdWalletUI = (() => {
       element('p', { class: 'card-note', text: 'This phone holds no key for the cold wallet. It can’t spend from it; it prepares payments and sends what the cold phone signs.' }));
     return nodes;
   }
+  /** Cold mode (iOS 65, design §7): on the cold signer the whole app is the signer screen, under a constant
+   *  "COLD · offline" banner, and a full-screen warning covers everything while any network or Bluetooth is on. */
+  let homePoll = null, homeKey = '';
+  function home() {
+    const c = cold(), signerMode = c.role === 'signer' && !!state?.profile;
+    let root = document.getElementById('cold-home');
+    if (!signerMode) { if (root) { root.remove(); clearInterval(homePoll); homePoll = null; homeKey = ''; document.body.classList.remove('cold-mode'); } return; }
+    if (!root) {
+      root = element('div', { id: 'cold-home', class: 'cold-home', role: 'main' }); document.body.append(root); document.body.classList.add('cold-mode');
+      if ($('modal').open) $('modal').close();
+      homePoll = setInterval(() => { if (document.hidden) return; native('cold_state').then(v => { state = v; home(); }).catch(() => { }); }, 2000);
+    }
+    const typing = document.activeElement && root.contains(document.activeElement) && document.activeElement.tagName === 'INPUT';
+    const key = JSON.stringify([c, problem, note]);
+    if (typing || key === homeKey) return; homeKey = key;
+    const exposed = !!c.network || c.bluetooth === 'on';
+    const banner = element('div', { class: `cold-banner ${exposed ? 'exposed' : ''}`, id: 'cold-banner', role: 'status' }, exposed ? 'COLD · NOT OFFLINE' : 'COLD · offline');
+    const body = element('div', { class: 'cold-home-body' }, element('h2', { text: 'Cold signer' }), ...signer());
+    root.replaceChildren(banner, body);
+    if (exposed) root.append(element('div', { class: 'cold-exposed', id: 'cold-exposed', role: 'alertdialog', 'aria-modal': 'true' },
+      element('strong', { text: 'This cold phone is not offline' }),
+      element('p', { text: 'Signing is off. Turn on Airplane mode and turn off Wi-Fi and Bluetooth now. Signing works again as soon as this phone is offline.' }),
+      element('p', { class: 'card-note', text: 'If this phone was online with the key on it, move your funds: make a new cold wallet on another phone while it is offline, then go offline here and, on your everyday phone, use Send everything to the new cold wallet.' }),
+      element('p', { class: 'card-note', text: 'To leave cold mode, go offline first, then tap Stop at the bottom of the screen.' }),
+      element('p', { text: `Internet: ${c.network ? 'On' : 'Off'} · Bluetooth: ${c.bluetooth === 'off' ? 'Off' : c.bluetooth === 'on' ? 'On' : 'Can’t tell'}` })));
+  }
   function draw() {
+    home();
+    if (cold().role === 'signer' && state?.profile) return; // the cold home is the whole app
     if (!open) return;
     const role = cold().role;
     const nodes = role === 'signer' ? signer() : role === 'watch' ? watcher() : intro();
@@ -150,5 +230,5 @@ const ColdWalletUI = (() => {
     try { state = await native('cold_state'); render(); } catch (error) { problem = explainError(String(error.message || error)); }
     draw();
   }
-  return Object.freeze({ show, draw, qrLoop });
+  return Object.freeze({ show, draw, qrLoop, home });
 })();

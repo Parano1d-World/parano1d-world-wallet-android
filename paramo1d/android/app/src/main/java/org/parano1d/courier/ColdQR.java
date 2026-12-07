@@ -67,12 +67,34 @@ final class ColdQR {
         return String.valueOf(value);
     }
 
-    /** A completed message of the expected kind, or null. */
+    /** FROZEN (decision 6 Dec, the design notes): format 1 is the frame layout plus messages
+     *  with "v": 1. It never changes; anything new is a higher number added beside it. ColdQRTest pins the bytes with
+     *  iOS's own test values, and its expected values must never be edited. */
+    static final int FORMAT = 1;
+    /** Every format this build reads and writes. A signer announces this list in its address code. */
+    static final int[] SPEAKS = {1};
+    static final String NEWER_NOTE = "This code is from a newer wallet version than this phone reads. Nothing was signed or sent. Update this phone's app to continue.";
+    /** The format to use with a cold phone that announced `theirs`. Signers from before 6 Dec announce nothing: format 1. */
+    static int agreed(JSONArray theirs) {
+        int best = -1;
+        if (theirs == null) return FORMAT;
+        for (int i = 0; i < theirs.length(); i++) { int v = theirs.optInt(i, -1); for (int mine : SPEAKS) if (v == mine && v > best) best = v; }
+        return best < 0 ? FORMAT : best;
+    }
+    static JSONArray speaks() { JSONArray list = new JSONArray(); for (int v : SPEAKS) list.put(v); return list; }
+    /** True when a complete message is from a newer format than this build reads. */
+    static boolean newer(byte[] body) {
+        if (body == null || body.length > 1_200_000) return false;
+        try { Object v = new JSONObject(new String(body, StandardCharsets.UTF_8)).opt("v"); return v instanceof Number && ((Number) v).intValue() > FORMAT; }
+        catch (Exception bad) { return false; }
+    }
+    /** A completed message of the expected kind, or null. Fields added later are ignored. */
     static JSONObject message(byte[] body, String kind) {
         if (body == null || body.length > 1_200_000) return null;
         try {
             JSONObject object = new JSONObject(new String(body, StandardCharsets.UTF_8));
-            return object.optInt("v") == 1 && kind.equals(object.optString("kind")) ? object : null;
+            Object v = object.opt("v");
+            return v instanceof Number && ((Number) v).intValue() == FORMAT && ((Number) v).doubleValue() == FORMAT && kind.equals(object.optString("kind")) ? object : null;
         } catch (Exception bad) { return null; }
     }
 

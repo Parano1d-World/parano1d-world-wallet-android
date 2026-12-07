@@ -62,6 +62,7 @@ type Client struct {
 	mu          sync.Mutex
 	connections map[net.Conn]bool
 	fallback    atomic.Bool
+	user        bool // the person's own VPN (UserConfig); never falls back to another server
 }
 
 var parameterNames = map[string]bool{"jc": true, "jmin": true, "jmax": true, "s1": true, "s2": true, "s3": true, "s4": true, "h1": true, "h2": true, "h3": true, "h4": true}
@@ -330,6 +331,9 @@ func (c *Client) Status() map[string]any {
 		}
 	}
 	return map[string]any{"enabled": true, "handshake": handshakes > 0, "transport": func() string {
+		if c.user {
+			return "user"
+		}
 		if c.fallback.Load() {
 			return "https"
 		}

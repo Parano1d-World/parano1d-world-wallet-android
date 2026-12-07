@@ -70,7 +70,10 @@ async function bridge(page) {
         if (state.unread) delete state.unread[request.chat];
         state.storage_full = false;
       }
-      if (request.op === 'protection_enable') { state.protection = { enabled: true, connected: true }; state.background_delivery = true; }
+      if (request.op === 'vpn_import') { if (!/\[Interface\]/.test(request.text)) { queueMicrotask(() => window.paramo1dReply(id, { ok: false, error: 'This isn’t a VPN configuration file.' })); return; } state.my_vpn = { saved: true, summary: { server: 'vpn.example.net' }, block_when_down: false }; }
+      if (request.op === 'vpn_remove') { state.my_vpn = { saved: false }; state.protection = { enabled: false }; }
+      if (request.op === 'vpn_block_when_down') state.my_vpn.block_when_down = request.enabled;
+      if (request.op === 'protection_enable') { if (!state.my_vpn?.saved) { queueMicrotask(() => window.paramo1dReply(id, { ok: false, error: 'Import your VPN configuration first.' })); return; } state.protection = { enabled: true, connected: true }; state.background_delivery = true; }
       if (request.op === 'protection_disable') state.protection = { enabled: false };
       if (request.op === 'nearby_start') state.nearby = { enabled: true, peers: [], devices: [] };
       if (request.op === 'nearby_stop') state.nearby = { enabled: false, peers: [] };
@@ -196,7 +199,23 @@ async function main() {
     assert(await page.locator('#connection').innerText().then(s => s.includes('Connect')), 'The connection action needs a visible label');
     await page.evaluate(() => document.getElementById('connection').click()); // the Connection control lives on Home now
     await page.getByText('You are online', { exact: true }).waitFor();
-    const vpn = page.locator('#modal').getByRole('switch', { name: 'App VPN', exact: true });
+    // Bring your own VPN (6 Dec): nothing to turn on until the person imports their own provider's configuration.
+    await page.locator('#my-vpn-detail', { hasText: 'Not set up' }).waitFor();
+    await page.locator('#modal').getByRole('switch', { name: 'Use my VPN', exact: true }).click();
+    await page.locator('#vpn-paste').waitFor();
+    assert.match(await page.locator('#modal-content').innerText(), /recommends none[\s\S]*can see the traffic[\s\S]*doesn’t make you anonymous[\s\S]*never in backups/);
+    await page.locator('#vpn-paste').fill('not a config'); await page.locator('#vpn-import').click();
+    await page.getByText('This isn’t a VPN configuration file.').first().waitFor();
+    await page.locator('#vpn-paste').fill('[Interface]\nPrivateKey = fixture\n[Peer]\nEndpoint = vpn.example.net:51820');
+    await page.locator('#vpn-import').click();
+    await page.locator('#vpn-server', { hasText: 'vpn.example.net' }).waitFor();
+    assert.equal(await page.locator('#vpn-paste').count(), 0);
+    assert.doesNotMatch(await page.locator('#modal-content').innerText(), /PrivateKey|fixture/, 'the key is never shown');
+    await page.locator('#modal').getByRole('switch', { name: 'Block wallet traffic when my VPN is down', exact: true }).click();
+    await page.getByText('On: if your VPN drops, nothing goes out directly until it’s back.').waitFor();
+    await page.evaluate(() => { $('modal').close(); document.getElementById('connection').click(); });
+    await page.getByText('You are online', { exact: true }).waitFor();
+    const vpn = page.locator('#modal').getByRole('switch', { name: 'Use my VPN', exact: true });
     assert.equal(await vpn.getAttribute('aria-checked'), 'false');
     await vpn.click(); await page.getByText('On · connected', { exact: true }).waitFor();
     assert.equal(await vpn.getAttribute('aria-checked'), 'true');

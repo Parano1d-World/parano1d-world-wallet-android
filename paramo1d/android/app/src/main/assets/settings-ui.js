@@ -149,6 +149,9 @@ function settingsChat() {
     settingsSection('How messages travel',
       settingsRow({ icon: 'globe', title: 'Online message delivery', detail: 'Encrypted through chat.parano1d.org, which can’t read messages but sees which chat identities talk and when. Off: nearby phones only.',
         control: settingsToggle('Online message delivery', !!state.online_delivery, async () => { state = await native('online_delivery', { enabled: !state.online_delivery }); }) }),
+      // iOS 58: on by default. Off drops messages from people who aren't contacts (answers to your own requests still arrive).
+      settingsRow({ icon: 'inbox', title: 'Allow chat requests', detail: 'People in #parano1d can ask to chat privately. You accept or decline in Requests. Off: messages from people who aren’t contacts are dropped.',
+        control: settingsToggle('Allow chat requests', state.allow_chat_requests !== false, async () => { state = await native('chat_requests_allow', { enabled: state.allow_chat_requests === false }); }) }),
       settingsRow({ icon: 'nearby', title: 'Nearby relay', detail: 'Pass messages to nearby phones over Bluetooth.', onclick: () => openSettingsPage('nearby') }),
       element('div', { id: 'public-chat-setting' })),
     settingsSection('Your avatar', element('button', { class: 'settings-row icon-row', id: 'personalize-avatar', onclick: () => Avatars.showSettings() },
@@ -260,7 +263,7 @@ function settingsVoice() {
     sw('mining_status', 'mining', 'Mining status in the car', 'Each computer: name, Mining, Idle or Offline, hashrate and hottest GPU. Never an address, pool, payout or amount.'),
     sw('mining_stop', 'shield', 'Stop mining from the car', 'One tap on a computer, then Stop to confirm.'),
     sw('mining_start_stop', 'bolt', 'Start and stop mining from the car', 'Only one of these two can be on.'),
-    element('p', { class: 'card-note', text: 'The car screen needs your phone unlocked, and stays off while Offline mode or App VPN is on. A computer’s own “Allow control from a phone” switch always wins. Every Start or Stop from the car shows a notification on this phone.' })));
+    element('p', { class: 'card-note', text: 'The car screen needs your phone unlocked, and stays off while Offline mode or My VPN is on. A computer’s own “Allow control from a phone” switch always wins. Every Start or Stop from the car shows a notification on this phone.' })));
   if (v.car_available) nodes.push(settingsSection('Android Auto · messages', ...(v.paranoid
     ? [settingsRow({ icon: 'chat', title: 'Read messages in the car', id: 'voice-chat_read', detail: 'Off in Parano1d mode' }), settingsRow({ icon: 'send', title: 'Reply by voice in the car', id: 'voice-chat_send', detail: 'Off in Parano1d mode' }),
        element('p', { class: 'card-note', id: 'voice-chat-paranoid', text: 'Parano1d mode turns these off, because Android Auto handles speech and text through Google.' })]
@@ -315,14 +318,14 @@ function settingsNetwork() {
     settingsSection('Internet',
       settingsRow({ icon: 'globe', title: 'Offline mode', id: 'offline-row', detail: 'Pauses every internet request. Bluetooth keeps working. Turns on by itself when there’s no internet.',
         control: settingsToggle('Offline mode', !!state.offline, async () => { state = await native('offline_mode', { enabled: !state.offline }); }) }),
-      settingsRow({ icon: 'receive', title: 'Live USD estimates', detail: `Price requests omit your wallet address. Estimates need a price at most 30 minutes old. Paused while App VPN is on.${priceFresh() ? ` Updated ${time(usdQuote.updated_ms)}.` : ''}`,
+      settingsRow({ icon: 'receive', title: 'Live USD estimates', detail: `Price requests omit your wallet address. Estimates need a price at most 30 minutes old. Paused while My VPN is on.${priceFresh() ? ` Updated ${time(usdQuote.updated_ms)}.` : ''}`,
         control: settingsToggle('Live USD estimates', livePrices, async () => { state = await native('prefs_set', { live_prices: !livePrices }); usdQuote = null; refreshUsd(true); }) })),
     settingsSection('Verification', element('div', { id: 'node-setting' }),
       settingsRow({ icon: 'refresh', title: 'Update in background', detail: 'While charging on Wi-Fi, Android may run the on-device node with the app closed, so the chain, tokens and NFTs are close to current when you open it. Public chain data only: no keys, nothing is signed or sent.',
         control: settingsToggle('Update in background', backgroundNode, async () => { state = await native('prefs_set', { background_node: !backgroundNode }); }) }),
-      settingsRow({ icon: 'check', title: 'Network check', detail: 'Internet, App VPN, node, peers, tokens and NFTs, chat safety list', onclick: showNetworkCheck })),
+      settingsRow({ icon: 'check', title: 'Network check', detail: 'Internet, My VPN, node, peers, tokens and NFTs, chat safety list', onclick: showNetworkCheck })),
     element('details', { class: 'advanced-settings' }, element('summary', { text: 'Advanced' }), element('p', { text: 'Backup nodes and message relays. Your phone verifies every answer from them.' }), rpc.label, backups.label, relays.label, save,
-      settingsRow({ icon: 'nearby', title: 'App VPN and connections', detail: 'Peers, App VPN and nearby', onclick: showConnections }), element('p', { text: 'Direct-message encryption: X25519 and XSalsa20-Poly1305. The community chat and NOID payments are public.' }))],
+      settingsRow({ icon: 'nearby', title: 'My VPN and connections', detail: 'Peers, My VPN and nearby', onclick: showConnections }), element('p', { text: 'Direct-message encryption: X25519 and XSalsa20-Poly1305. The community chat and NOID payments are public.' }))],
   () => renderNodeSetting()];
 }
 

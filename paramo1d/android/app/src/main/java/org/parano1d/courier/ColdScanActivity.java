@@ -21,6 +21,7 @@ public final class ColdScanActivity extends Activity {
     static final String BODY = "paramo1d.cold.body", PROMPT = "paramo1d.cold.prompt";
     private DecoratedBarcodeView scanner;
     private TextView note;
+    private ColdRingView ring;
     private final ColdQR.Assembler assembler = new ColdQR.Assembler();
     private String last = "";
 
@@ -33,6 +34,10 @@ public final class ColdScanActivity extends Activity {
         scanner = new DecoratedBarcodeView(this);
         scanner.setStatusText("");
         root.addView(scanner, new FrameLayout.LayoutParams(-1, -1));
+        // iOS 66 design C: the library's own viewfinder is replaced by the neon ring with its parts bar.
+        try { scanner.getViewFinder().setVisibility(android.view.View.GONE); } catch (Exception keepDefault) { }
+        ring = new ColdRingView(this);
+        root.addView(ring, new FrameLayout.LayoutParams(-1, -1));
         LinearLayout toolbar = new LinearLayout(this); toolbar.setGravity(Gravity.CENTER_VERTICAL); toolbar.setPadding(padding, padding, padding, padding); toolbar.setBackgroundColor(0xe6101413);
         Button back = new Button(this); back.setText("‹"); back.setTextSize(28); back.setTextColor(Color.WHITE); back.setBackgroundColor(Color.TRANSPARENT);
         back.setContentDescription("Cancel scan"); back.setOnClickListener(v -> { setResult(RESULT_CANCELED); finish(); });
@@ -40,7 +45,8 @@ public final class ColdScanActivity extends Activity {
         TextView title = new TextView(this); title.setText("Scan cold wallet code"); title.setTextColor(Color.WHITE); title.setTextSize(18);
         toolbar.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
         root.addView(toolbar, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
-        note = new TextView(this); note.setTextColor(Color.WHITE); note.setTextSize(16); note.setPadding(padding, padding, padding, padding); note.setBackgroundColor(0xb3000000);
+        note = new TextView(this); note.setTextColor(Color.WHITE); note.setTextSize(16); note.setPadding(padding, padding, padding, padding); note.setBackgroundColor(0xe6000000); note.setGravity(Gravity.CENTER);
+        note.setAccessibilityLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE);
         String prompt = getIntent().getStringExtra(PROMPT); note.setText(prompt == null ? "Point the camera at the code on the other phone." : prompt);
         FrameLayout.LayoutParams at = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM); at.setMargins(padding, padding, padding, padding * 3);
         root.addView(note, at);
@@ -58,15 +64,26 @@ public final class ColdScanActivity extends Activity {
     private void found(String text) {
         if (text == null || text.equals(last)) return; // the same frame is read many times a second
         last = text;
-        switch (assembler.add(text)) {
-            case ColdQR.Assembler.PROGRESS: note.setText(assembler.have() + " of " + assembler.total + " parts. Hold steady."); break;
-            case ColdQR.Assembler.FAILED: note.setText(assembler.reason); break;
+        int step = assembler.add(text);
+        if (step == ColdQR.Assembler.PROGRESS || step == ColdQR.Assembler.DONE) {
+            boolean[] arrived = new boolean[Math.max(0, assembler.total)];
+            for (int i = 0; i < arrived.length; i++) arrived[i] = step == ColdQR.Assembler.DONE || assembler.parts.containsKey(i + 1);
+            ring.setParts(arrived);
+        }
+        switch (step) {
+            case ColdQR.Assembler.PROGRESS: note.setText(assembler.have() + " of " + assembler.total + " parts\nHold the phones steady until every part is in."); break;
+            case ColdQR.Assembler.FAILED: note.setText(assembler.reason); ring.setParts(null); haptic(false); break;
             case ColdQR.Assembler.DONE:
+                haptic(true);
                 scanner.pause();
                 setResult(RESULT_OK, new Intent().putExtra(BODY, android.util.Base64.encodeToString(assembler.body, android.util.Base64.NO_WRAP)));
                 finish(); break;
             default: note.setText("That isn't a cold wallet code."); break;
         }
+    }
+    private void haptic(boolean success) {
+        int kind = android.os.Build.VERSION.SDK_INT >= 30 ? (success ? android.view.HapticFeedbackConstants.CONFIRM : android.view.HapticFeedbackConstants.REJECT) : android.view.HapticFeedbackConstants.LONG_PRESS;
+        ring.performHapticFeedback(kind);
     }
     @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(request, permissions, results);

@@ -145,7 +145,7 @@ public final class MainActivity extends Activity {
             try { chatWorker.execute(() -> { try {
                 if (data==null || offline() || !data.has("seed_hex") && !watchMode() || data.getJSONObject("chain").optBoolean("running") || pendingChain!=null || paymentFlow && !verifiedBlockOld() || giftChecking || System.currentTimeMillis()<nextNodeAttempt || !nodeAllowed() || !data.optBoolean("paranoid_mode") && data.getJSONObject("settings").optString("rpc").isEmpty()) return;
                 if(!data.getJSONObject("chain").has("height") && !walletVisible && !data.optBoolean("paranoid_mode")) return;
-                if (data.optBoolean("protected_route") && (!protectedRoute || tunnelStarting || !tunnelState.optBoolean("connected"))) return;
+                if (routeOn() && (!protectedRoute || tunnelStarting || !tunnelState.optBoolean("connected"))) return;
                 startChainAction(null,new JSONObject().put("op","sync"),true);
             } catch(Exception ignored) {} }); } catch(RuntimeException ignored) {}
             nodeTimer.postDelayed(this,3000);
@@ -226,6 +226,7 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onResume() {
         super.onResume(); visible = true; pauseAfterChain = false;
+        reloadRoom(false);
         watchReach(); scheduleReach(1000);
         nodeTimer.removeCallbacks(lockWatch); nodeTimer.postDelayed(lockWatch, 5000);
         nodeTimer.removeCallbacks(miningTick); nodeTimer.postDelayed(miningTick, 3000);
@@ -263,7 +264,47 @@ public final class MainActivity extends Activity {
         entryPromptAttempted = true;
         appLock.authenticate(this::openInterface, this::showLockScreen);
     }
+    // iOS 68 key passphrase: a sealed wallet opens only after its passphrase, before the interface loads.
+    private android.app.AlertDialog passphraseGate;
+    private void showPassphraseGate() {
+        if (isFinishing() || passphraseGate != null && passphraseGate.isShowing()) return;
+        if (launchScreen != null) launchScreen.setVisibility(android.view.View.GONE);
+        if (web != null) web.setVisibility(android.view.View.INVISIBLE);
+        getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+        int pad = (int) (20 * getResources().getDisplayMetrics().density);
+        android.widget.LinearLayout box = new android.widget.LinearLayout(this); box.setOrientation(android.widget.LinearLayout.VERTICAL); box.setPadding(pad, pad / 2, pad, 0);
+        android.widget.TextView note = new android.widget.TextView(this);
+        note.setText("This wallet's key is sealed with a key passphrase. Enter it to open the wallet.");
+        android.widget.EditText field = new android.widget.EditText(this);
+        field.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        field.setHint("Key passphrase"); field.setImportantForAutofill(android.view.View.IMPORTANT_FOR_AUTOFILL_NO);
+        box.addView(note); box.addView(field);
+        android.app.AlertDialog gate = new android.app.AlertDialog.Builder(this).setTitle("Key passphrase").setView(box).setCancelable(false)
+            .setPositiveButton("Unlock", null).setNeutralButton("Forgot it?", null).create();
+        gate.setOnShowListener(shown -> {
+            android.widget.Button unlock = gate.getButton(android.app.AlertDialog.BUTTON_POSITIVE);
+            unlock.setOnClickListener(v -> {
+                String phrase = field.getText().toString();
+                if (phrase.isEmpty()) return;
+                unlock.setEnabled(false); note.setText("Checking… this takes a moment.");
+                chatWorker.execute(() -> {
+                    String problem = null;
+                    try { JSONObject opened = store.openSeal(phrase); if (data == null) { data = opened; initializeFields(); } } catch (Exception wrong) { problem = wrong.getMessage(); }
+                    final String failed = problem;
+                    runOnUiThread(() -> {
+                        unlock.setEnabled(true);
+                        if (failed == null) { field.setText(""); gate.dismiss(); passphraseGate = null; openInterface(); }
+                        else { note.setText(failed == null || failed.isEmpty() ? "Wrong key passphrase." : failed); field.selectAll(); }
+                    });
+                });
+            });
+            gate.getButton(android.app.AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> note.setText(
+                "A key passphrase can't be recovered. Restore the wallet from its paper backup: in Android Settings, Apps, this app, Storage, clear its storage, then restore the master key while offline."));
+        });
+        passphraseGate = gate; gate.show();
+    }
     private void openInterface() {
+        if (data == null && store != null && store.locked()) { showPassphraseGate(); return; }
         // The code field's keyboard must not stay open over the wallet after unlocking.
         if (lockCodeField != null) { android.view.inputmethod.InputMethodManager keyboard = getSystemService(android.view.inputmethod.InputMethodManager.class); if (keyboard != null) keyboard.hideSoftInputFromWindow(lockCodeField.getWindowToken(), 0); lockCodeField.clearFocus(); }
         appLock.opened();
@@ -425,10 +466,13 @@ public final class MainActivity extends Activity {
             // At the lock screen nothing has loaded the wallet yet: load it so the erase really removes the keys.
             // The keys are removed before the fields are set up, so no delivery service is started for a wallet being erased.
             boolean loadedHere = data == null;
-            JSONObject target = loadedHere ? store.read() : data;
+            JSONObject target;
+            // A sealed record can't be opened without its passphrase: it is removed whole.
+            try { target = loadedHere ? store.read() : data; } catch (SecureStore.NeedsPassphrase sealed) { store.eraseSealed(); target = new JSONObject(); }
             for (String key : new String[]{"seed_hex", "wallets", "selected_root", "default_root", "pending_review", "pending_asset_review", "invite", "profile", "wallet_name", "gift_cards", "alert_details"}) target.remove(key);
             if (loadedHere) { data = target; initializeFields(); }
             data.put("chain", new JSONObject()).put("key_erased_ms", System.currentTimeMillis());
+            try { saveUserVpn(null); } catch (Exception ignored) { } // the VPN's private key goes with the wallet keys
             clearWalletCaches();
             store.save(data);
             getSharedPreferences("gift_numbers", MODE_PRIVATE).edit().clear().apply(); // gift card numbers belong to the erased wallet
@@ -569,7 +613,7 @@ public final class MainActivity extends Activity {
                     if (MiningAlerts.turnsSomethingOn(request) && !MiningAlerts.notificationsAllowed(this) && !askNotificationPermissionAndWait())
                         throw new Exception("Allow notifications in Android settings to receive mining alerts.");
                     MiningAlerts.set(this, request);
-                    MiningAlerts.setBackgroundBlocked(this, offline() || data.optBoolean("protected_route"));
+                    MiningAlerts.setBackgroundBlocked(this, offline() || routeOn());
                     MiningAlerts.reschedule(this);
                     // Record where each computer stands now, so turning an alert on never fires on old events.
                     if (MiningAlerts.turnsSomethingOn(request) && !offline()) { JSONArray rigs = Mining.list(this); for (int i = 0; i < rigs.length(); i++) miningStatus(rigs.getJSONObject(i).getString("id"), route); }
@@ -598,7 +642,7 @@ public final class MainActivity extends Activity {
             if (!visible) return;
             nodeTimer.postDelayed(this, 20_000);
             if (appLock == null || appLock.needsUnlock() || data == null || offline() || !MiningAlerts.anyOn(application)) return;
-            final boolean tunnel = data.optBoolean("protected_route");
+            final boolean tunnel = routeOn();
             try { miningWorker.execute(() -> {
                 Mining.Tunnel route = tunnel ? MainActivity::miningTunnel : null;
                 JSONArray rigs = Mining.list(application);
@@ -655,7 +699,7 @@ public final class MainActivity extends Activity {
         data.put("offline_mode", on).put("offline_auto", on && automatic); store.save(data);
         try { chatWorker.execute(MainActivity::saveBackgroundWatch); } catch (RuntimeException busy) { }
         if (on) { connectionGeneration++; data.put("connection", new JSONObject().put("online", false)); pauseNode(); NodeSyncJob.schedule(application, false); }
-        else { nextNodeAttempt = 0; nextInboxAttempt = 0; JSONObject prefs = data.optJSONObject("prefs"); NodeSyncJob.schedule(application, (prefs == null || prefs.optBoolean("background_node", true)) && data.has("seed_hex")); runOnUiThread(() -> { nodeTimer.removeCallbacks(nodeTick); nodeTimer.postDelayed(nodeTick, 500); }); }
+        else { reloadRoom(true); nextNodeAttempt = 0; nextInboxAttempt = 0; JSONObject prefs = data.optJSONObject("prefs"); NodeSyncJob.schedule(application, (prefs == null || prefs.optBoolean("background_node", true)) && data.has("seed_hex")); runOnUiThread(() -> { nodeTimer.removeCallbacks(nodeTick); nodeTimer.postDelayed(nodeTick, 500); }); }
     }
     /** iOS 48 #50: Offline mode turns on after 2 s with no internet path and off 1 s after Wi-Fi or cellular returns,
      *  checked again whenever the app comes to the front. Only a mode this phone set automatically is turned off. */
@@ -674,7 +718,8 @@ public final class MainActivity extends Activity {
         if (data == null || isDestroyed()) return;
         boolean online = internetPath(), on = data.optBoolean("offline_mode"), automatic = data.optBoolean("offline_auto");
         if (!online && !on) { setOffline(true, true); publishView(); }
-        else if (online && on && automatic) { setOffline(false, false); publishView(); }
+        else if (online && on && automatic && !coldSignerMode()) { setOffline(false, false); publishView(); }
+        if (coldSignerMode()) publishView(); // the cold screen's warning follows the network at once
     }
     private void scheduleReach(long delayMs) { nodeTimer.removeCallbacks(reachCheck); nodeTimer.postDelayed(reachCheck, delayMs); }
     private void watchReach() {
@@ -840,7 +885,7 @@ public final class MainActivity extends Activity {
                     JSONObject request = new JSONObject(encoded);
                     if ("usd_quote".equals(request.optString("op"))) {
                         if (offline()) { reply(id, failure(new Exception("Offline mode is on. Turn it off in Settings › Network to connect."))); return; }
-                        final boolean tunnel = data.optBoolean("protected_route");
+                        final boolean tunnel = routeOn();
                         request.put("paranoid_mode", data.optBoolean("paranoid_mode"));
                         assetWorker.execute(() -> { try { reply(id, success(AssetIndex.handle(MainActivity.this, request, "", tunnel))); } catch (Exception failed) { reply(id, failure(failed)); } });
                         return;
@@ -850,7 +895,7 @@ public final class MainActivity extends Activity {
             try { chatWorker.execute(() -> {
                 try {
                     if (appLock.needsUnlock()) { runOnUiThread(MainActivity.this::showLockScreen); throw new Exception("Unlock Parano1d to continue."); }
-                    if (data == null) { data = store.read(); initializeFields(); }
+                    if (data == null) { try { data = store.read(); } catch (SecureStore.NeedsPassphrase sealed) { runOnUiThread(MainActivity.this::showPassphraseGate); throw new Exception("Enter your key passphrase to open this wallet."); } initializeFields(); }
                     JSONObject request = new JSONObject(encoded); String op = request.getString("op");
                     if (op.startsWith("cold_")) { coldOp(id, op, request); return; }
                     // iOS 55/251 (owner, 4 Dec: Android should too): a NOID payment can be approved in Offline mode. It is planned
@@ -913,7 +958,7 @@ public final class MainActivity extends Activity {
                         return;
                     }
                     if (op.startsWith("mining_")) {
-                        final boolean tunnel = data.optBoolean("protected_route");
+                        final boolean tunnel = routeOn();
                         final String address = data.optJSONObject("profile") == null ? "" : data.getJSONObject("profile").optString("address");
                         try { miningWorker.execute(() -> mining(id, request, tunnel, address)); }
                         catch (java.util.concurrent.RejectedExecutionException busy) { reply(id, failure(new Exception("Busy. Try again in a moment."))); }
@@ -921,7 +966,7 @@ public final class MainActivity extends Activity {
                     }
                     if (op.equals("explorer_balance")) {
                         // Display-only estimate (iOS 188 item 52) and "Watch an address". Off in Parano1d mode and with App VPN.
-                        final boolean blocked = data.optBoolean("paranoid_mode") || data.optBoolean("protected_route");
+                        final boolean blocked = data.optBoolean("paranoid_mode") || routeOn();
                         final String target = data.optJSONObject("profile") == null && !watchMode() ? request.optString("address") : ownerAddress();
                         try { assetWorker.execute(() -> { try { reply(id, success(explorerBalance(target, blocked))); } catch (Exception failed) { reply(id, failure(failed)); } }); }
                         catch (java.util.concurrent.RejectedExecutionException busy) { reply(id, failure(new Exception("Busy. Try again in a moment."))); }
@@ -930,7 +975,7 @@ public final class MainActivity extends Activity {
                     if (op.equals("charge_create") || op.equals("charge_check")) {
                         // Get paid (iOS 207 port). The explorer is only a hint of where to look; Paid ✓ comes from this
                         // phone's own receipt check (charge_check) against its accepted verified chain.
-                        if (data.optBoolean("paranoid_mode") || data.optBoolean("protected_route"))
+                        if (data.optBoolean("paranoid_mode") || routeOn())
                             throw new Exception("Get paid looks for the payment through the public explorer, which is off in Parano1d mode and while App VPN is on.");
                         final String owner = ownerAddress();
                         final JSONObject settings = new JSONObject(data.getJSONObject("settings").toString());
@@ -1014,7 +1059,7 @@ public final class MainActivity extends Activity {
                         // only tells which numbers are used. Keys go to the page's memory for that one card, never saved.
                         requireGiftCards();
                         if (!data.has("seed_hex") || watchMode()) throw new Exception("Gift cards are made from a wallet with its master key.");
-                        if (data.optBoolean("paranoid_mode") || data.optBoolean("protected_route"))
+                        if (data.optBoolean("paranoid_mode") || routeOn())
                             throw new Exception("Gift cards check their card numbers through the public explorer, which is off in Parano1d mode and while App VPN is on.");
                         final String seed = WalletAccounts.activeSeed(data), root = giftRoot();
                         final JSONArray savedCards = new JSONArray(giftCardList().toString());
@@ -1027,7 +1072,7 @@ public final class MainActivity extends Activity {
                         // The App Store edition's page once it is live, for the "Get the app" line on gift cards (as iOS):
                         // Apple's public lookup is asked with only the bundle ID. Nothing in Parano1d mode or with App VPN.
                         requireGiftCards();
-                        final boolean quiet = data.optBoolean("paranoid_mode") || data.optBoolean("protected_route");
+                        final boolean quiet = data.optBoolean("paranoid_mode") || routeOn();
                         try { assetWorker.execute(() -> { try { reply(id, success(new JSONObject().put("url", appStoreLink(quiet)))); } catch (Exception failed) { reply(id, failure(failed)); } }); }
                         catch (java.util.concurrent.RejectedExecutionException busy) { reply(id, failure(new Exception("Busy. Try again in a moment."))); }
                         return;
@@ -1066,7 +1111,7 @@ public final class MainActivity extends Activity {
                     }
                     if (AssetIndex.OPS.contains(op)) {
                         final String owner = ownerAddress();
-                        final boolean tunnel = data.optBoolean("protected_route");
+                        final boolean tunnel = routeOn();
                         if (op.equals("usd_quote")) request.put("paranoid_mode", data.optBoolean("paranoid_mode"));
                         try { assetWorker.execute(() -> { try {
                             long began = android.os.SystemClock.elapsedRealtime();
@@ -1105,6 +1150,10 @@ public final class MainActivity extends Activity {
     }
     private static void initializeFields() throws Exception {
         if (data != null) ParanoidNetwork.on = data.optBoolean("paranoid_mode");
+        // Bring-your-own VPN (6 Dec): the old App VPN went through our relay, which the app no longer uses. A phone that had
+        // it on and has no imported configuration goes back to its normal connection instead of waiting for a tunnel.
+        if (data != null && application != null && data.optBoolean("protected_route")) { boolean imported = true; try { imported = userVpn() != null; } catch (Exception unreadable) { }
+            if (!imported) { data.put("protected_route", false); data.remove("tunnel_config"); } }
         for (String key : new String[]{"contacts", "messages", "receipts", "outbox", "observations", "watches", "prepared_payments", "envelopes"}) if (!data.has(key)) data.put(key, new JSONArray());
         if (!data.has("settings")) data.put("settings", new JSONObject().put("relays", new JSONArray().put("https://chat.parano1d.org")).put("rpc", "https://chat.parano1d.org/chain"));
         if (!data.has("cursors")) data.put("cursors", new JSONObject());
@@ -1182,6 +1231,7 @@ public final class MainActivity extends Activity {
         String hint=connectionAdvisor.recommendation(now,hasInternet(),vpn,nearbyPeers!=null&&nearbyPeers.length()>0);
         result.put("network_help",new JSONObject().put("recommend_vpn",!hint.isEmpty()).put("issue",connectionAdvisor.issue(now)).put("id",hint.isEmpty()?"":connectionAdvisor.id(hint)));
         result.put("protection", tunnelState);
+        try { result.put("my_vpn", myVpnView()); if (vpnNotice != null) { result.getJSONObject("my_vpn").put("notice", vpnNotice); vpnNotice = null; } } catch (Exception unreadable) { }
         result.put("background_delivery", data.optBoolean("background_delivery",true) || data.optBoolean("protected_route"));
         result.put("delivery_running", DeliveryService.isRunning());
         result.put("security", AppLock.state(application));
@@ -1189,7 +1239,8 @@ public final class MainActivity extends Activity {
         result.put("allow_screenshots", application.getSharedPreferences("interface", MODE_PRIVATE).getBoolean("allow_screenshots", false));
         result.put("backup_saved", data.optLong("backup_saved_ms") > 0);
         result.put("storage_full", data.optBoolean("storage_full") || store.isFull());
-        try { result.put("requests", ChatInbox.requestSummary(requests())); } catch (Exception unreadable) { result.put("requests", new JSONArray()); }
+        try { result.put("requests", requestRows()); } catch (Exception unreadable) { result.put("requests", new JSONArray()); }
+        try { result.put("chat_requests_sent", sentRequestRows()).put("allow_chat_requests", data.optBoolean("allow_chat_requests", true)); } catch (Exception unreadable) { result.put("chat_requests_sent", new JSONArray()); }
         result.put("older_counts", data.optJSONObject("older_counts") == null ? new JSONObject() : data.getJSONObject("older_counts"));
         result.put("notifications_enabled", application.getSystemService(android.app.NotificationManager.class).areNotificationsEnabled());
         JSONObject unread = new JSONObject(), read = data.getJSONObject("read_messages"); JSONArray history = result.getJSONArray("messages"); String own = data.optJSONObject("profile") == null ? "" : data.getJSONObject("profile").getString("id");
@@ -1206,7 +1257,7 @@ public final class MainActivity extends Activity {
     /** iOS Offline mode: no internet requests at all (relay, node, prices, artwork, explorer, mining, moderation). Nearby Bluetooth still works. */
     static boolean offline() { return data != null && data.optBoolean("offline_mode"); }
     /** Offline mode or App VPN is on right now (false while the wallet has not loaded; callers also keep the saved answer). */
-    static boolean networkBlockedNow() { JSONObject loaded = data; return loaded != null && (loaded.optBoolean("offline_mode") || loaded.optBoolean("protected_route")); }
+    static boolean networkBlockedNow() { JSONObject loaded = data; return loaded != null && (loaded.optBoolean("offline_mode") || (loaded.optBoolean("protected_route") && !vpnDirect)); }
     private static final Set<String> OFFLINE_BLOCKED = new HashSet<>(java.util.Arrays.asList("sync", "payment_preview", "payment_send", "receipt_verify", "broadcast_preview", "broadcast_send",
         "asset_sync", "asset_send_prepare", "asset_send_approve", "asset_send_retry", "asset_reconcile", "asset_media", "asset_image", "usd_quote", "explorer_balance", "explorer_tx",
         "mining_status", "mining_pair", "mining_command", "mining_tune", "moderation_refresh", "gift_check", "charge_create", "charge_check", "merch_balance", "gift_card_next", "gift_card_find", "app_store_link"));
@@ -1380,6 +1431,8 @@ public final class MainActivity extends Activity {
     private static final ExecutorService coldWorker = new ThreadPoolExecutor(1, 1, 30, TimeUnit.SECONDS, new ArrayBlockingQueue<>(2), work -> new Thread(null, work, "parano1d-cold", 64L << 20));
     private static JSONObject cold() throws Exception { JSONObject c = data.optJSONObject("cold"); if (c == null) { c = new JSONObject(); data.put("cold", c); } return c; }
     /** True only when no network is active and Bluetooth is off (or absent). Fails closed. */
+    /** Cold mode: this phone is the cold signer. */
+    static boolean coldSignerMode() { try { return data != null && data.optJSONObject("cold") != null && "signer".equals(data.getJSONObject("cold").optString("role")); } catch (Exception unknown) { return false; } }
     static boolean coldOffline() {
         try {
             android.net.ConnectivityManager cm = application.getSystemService(android.net.ConnectivityManager.class);
@@ -1395,11 +1448,15 @@ public final class MainActivity extends Activity {
             JSONObject c = cold(), out = new JSONObject().put("role", c.optString("role")).put("watched", c.optString("watched"));
             if (c.has("balance")) out.put("balance", c.getJSONObject("balance"));
             out.put("signed", c.optJSONArray("signed") == null ? new JSONArray() : c.getJSONArray("signed"));
+            // Design §5.7: "You already signed this exact payment on <date>" (re-signing can't pay twice, but say so).
+            JSONObject reviewing = coldReview; JSONArray signedList = c.optJSONArray("signed");
+            if (reviewing != null && signedList != null) for (int i = 0; i < signedList.length(); i++)
+                if (signedList.getJSONObject(i).optString("txid").equals(reviewing.getJSONObject("review").optString("txid"))) { out.put("already_signed_ms", signedList.getJSONObject(i).optLong("date_ms")); break; }
             boolean network; try { network = application.getSystemService(android.net.ConnectivityManager.class).getActiveNetwork() != null; } catch (Exception e) { network = true; }
             String bluetooth; try { android.bluetooth.BluetoothAdapter a = application.getSystemService(android.bluetooth.BluetoothManager.class).getAdapter(); bluetooth = a == null || !a.isEnabled() ? "off" : "on"; } catch (Exception e) { bluetooth = "unknown"; }
-            out.put("network", network).put("bluetooth", bluetooth).put("offline", coldOffline());
+            out.put("network", network).put("bluetooth", bluetooth).put("offline", coldOffline()).put("sealed", store != null && store.sealed());
             if ("signer".equals(c.optString("role")) && data.has("seed_hex") && !watchMode()) {
-                String own = ownerAddress(); out.put("address", own).put("address_frames", new JSONArray(ColdQR.frames(new JSONObject().put("v", 1).put("kind", "address").put("address", own), "00000000")));
+                String own = ownerAddress(); out.put("address", own).put("address_frames", new JSONArray(ColdQR.frames(new JSONObject().put("v", 1).put("kind", "address").put("address", own).put("speaks", ColdQR.speaks()), "00000000")));
                 out.put("backed_up", data.optLong("backup_verified_ms") > 0 || data.optLong("backup_saved_ms") > 0);
                 out.put("used_online", new File(application.getFilesDir(), "chain/accepted.json").isFile());
             }
@@ -1428,11 +1485,26 @@ public final class MainActivity extends Activity {
                     if (!data.has("seed_hex") || watchMode()) throw new Exception("Create the wallet on this phone first, while it is offline.");
                     if (!coldOffline()) throw new Exception("To choose this, the phone must be offline: Airplane mode on, Wi-Fi and Bluetooth off.");
                 }
+                // Cold mode (iOS 65, design §7): leaving it needs the phone offline first; Offline mode then stays on.
+                if ("signer".equals(c.optString("role")) && !role.equals("signer") && !coldOffline()) throw new Exception("Go offline first (Airplane mode on, Wi-Fi and Bluetooth off), then tap Stop.");
                 c.put("role", role); if (!role.equals("watch")) { coldPending = null; } if (!role.equals("signer")) { coldReview = null; coldAnswer = null; }
+                if (role.equals("signer")) { setOffline(true, false); runOnUiThread(() -> stopService(new Intent(this, NearbyService.class))); }
                 store.save(data); coldReply(id, MainActivity::view, false); return;
             }
             case "cold_forget": c.remove("watched"); c.remove("balance"); c.remove("seal_hex"); c.put("role", ""); coldPending = null; store.save(data); coldReply(id, MainActivity::view, false); return;
             case "cold_cancel": coldPending = null; coldReview = null; coldAnswer = null; coldReply(id, MainActivity::view, false); return;
+            case "cold_passphrase_set": {
+                // iOS 68: required on a cold phone. It seals the wallet record a second time.
+                if (!data.has("seed_hex") || watchMode()) throw new Exception("Create or restore the wallet on this phone first.");
+                final String phrase = request.optString("passphrase");
+                if (phrase.codePointCount(0, phrase.length()) < SecureStore.SEAL_MIN_LENGTH || phrase.length() > 1024) throw new Exception("At least 8 characters. A few random words is strongest.");
+                coldReply(id, () -> { store.enableSeal(phrase, data); return view(); }, false); return;
+            }
+            case "cold_passphrase_remove": {
+                if ("signer".equals(c.optString("role"))) throw new Exception("A cold phone keeps its key passphrase. Stop cold mode first.");
+                final String phrase = request.optString("passphrase");
+                coldReply(id, () -> { store.removeSeal(phrase, data); return view(); }, false); return;
+            }
             case "cold_scan": {
                 String scanId = request.getString("scan_id"), prompt = request.optString("prompt");
                 if (!scanId.matches("[0-9]{1,12}")) throw new Exception("Scan again.");
@@ -1445,12 +1517,14 @@ public final class MainActivity extends Activity {
                 coldReply(id, () -> new JSONObject().put("started", true), false); return;
             }
             case "cold_watch_add": {
-                JSONObject message = ColdQR.message(android.util.Base64.decode(request.getString("body"), android.util.Base64.DEFAULT), "address");
+                byte[] body = android.util.Base64.decode(request.getString("body"), android.util.Base64.DEFAULT);
+                if (ColdQR.newer(body)) throw new Exception(ColdQR.NEWER_NOTE);
+                JSONObject message = ColdQR.message(body, "address");
                 String address = message == null ? "" : message.optString("address");
                 if (!WalletKeys.validAddress(address)) throw new Exception("That isn't a cold wallet address code.");
                 JSONArray wallets = data.optJSONArray("wallets");
                 if (address.equals(ownerAddress())) throw new Exception("That's a wallet on this phone, not a cold wallet.");
-                c.put("watched", address).put("role", "watch").put("seal_hex", randomHex(32)); c.remove("balance"); store.save(data);
+                c.put("watched", address).put("role", "watch").put("seal_hex", randomHex(32)).put("speaks", ColdQR.agreed(message.optJSONArray("speaks"))); c.remove("balance"); store.save(data);
                 coldReply(id, MainActivity::view, false); return;
             }
             case "cold_balance": case "cold_prepare": {
@@ -1469,23 +1543,35 @@ public final class MainActivity extends Activity {
                     }, true);
                     return;
                 }
-                final String to = request.getString("to"), amount = request.getString("amount");
+                final String to = request.getString("to");
+                // iOS 65: "Send everything" moves the whole balance minus the fee (to move savings to a new cold wallet).
+                final boolean everything = request.optBoolean("all");
+                final String amount = everything ? "" : request.getString("amount");
                 if (!WalletKeys.validAddress(to)) throw new Exception("Enter a valid NOID address.");
                 if (to.equals(watched)) throw new Exception("That's the cold wallet's own address.");
-                final String requested = WalletKeys.micronoid(amount);
+                final String typed = everything ? null : WalletKeys.micronoid(amount);
+                final long verifiedHeight = data.getJSONObject("chain").optLong("height");
                 coldReply(id, () -> {
                     JSONObject plan = withEndpoints(settings, new JSONObject().put("op", "payment_preview").put("artifacts", artifacts.getAbsolutePath()).put("data_dir", chainDir.getAbsolutePath())
                         .put("rpc", settings.optString("rpc")).put("seed_hex", seal).put("account_index", 0).put("owner_address", watched).put("paranoid_mode", paranoid).put("view_prefix", "cold")
-                        .put("address", to).put("amount", amount).put("online", true).put("use_cached", false));
+                        .put("address", to).put(everything ? "send_max" : "amount", everything ? (Object) true : amount).put("online", true).put("use_cached", false));
                     String unsigned = plan.getString("unsigned_intent"), review = plan.getString("review_id"), chainId = plan.optString("chain_id");
-                    if (!plan.optString("to").equals(to) || plan.optBoolean("send_max") || !WalletKeys.micronoid(plan.getString("amount")).equals(requested) || !chainId.matches("[0-9a-f]{64}"))
+                    String requested = WalletKeys.micronoid(plan.getString("amount"));
+                    if (!plan.optString("to").equals(to) || plan.optBoolean("send_max") != everything || !everything && !requested.equals(typed) || new java.math.BigInteger(requested).signum() <= 0 || !chainId.matches("[0-9a-f]{64}"))
                         throw new Exception("Payment plan differs from your request.");
+                    // Design §3e: the round trip to the cold phone needs time, so a period with under 10 minutes left isn't started.
+                    if (plan.has("valid_through_height")) {
+                        long height = Math.max(verifiedHeight, plan.optLong("height", plan.optLong("verified_height")));
+                        long through = plan.getLong("valid_through_height");
+                        if (height > 0 && (through <= height || (through - height) * 30 / 60 < 10))
+                            throw new Exception("This payment period ends in under 10 minutes, too soon to sign on the cold phone. Try again after it ends.");
+                    }
                     String fee = WalletKeys.micronoid(plan.getString("fee"));
                     JSONObject checked = AssetSend.wallet(new JSONObject().put("op", "payment_review").put("unsigned_intent", unsigned).put("review_id", review).put("owner", watched).put("to", to)
-                        .put("amount_micronoid", requested).put("fee_micronoid", fee).put("maximum_fee_micronoid", COLD_FEE_CAP).put("chain_id", chainId).put("send_max", false).put("using_saved_state", false), null);
+                        .put("amount_micronoid", requested).put("fee_micronoid", fee).put("maximum_fee_micronoid", COLD_FEE_CAP).put("chain_id", chainId).put("send_max", everything).put("using_saved_state", false), null);
                     String txid = checked.getString("txid"), session = ColdQR.newSession();
                     JSONObject message = new JSONObject().put("v", 1).put("kind", "request").put("session", session).put("owner", watched).put("to", to).put("amount", requested).put("fee", fee)
-                        .put("unsigned", java.util.Base64.getEncoder().encodeToString(ColdQR.unhex(unsigned))).put("review", review).put("chain", chainId).put("max", false);
+                        .put("unsigned", java.util.Base64.getEncoder().encodeToString(ColdQR.unhex(unsigned))).put("review", review).put("chain", chainId).put("max", everything);
                     if (plan.has("valid_through_height")) message.put("through", String.valueOf(plan.getLong("valid_through_height")));
                     java.util.List<String> frames = ColdQR.frames(message, session);
                     if (frames.isEmpty()) throw new Exception("This payment is too large for a QR code. Try a smaller amount first.");
@@ -1498,7 +1584,9 @@ public final class MainActivity extends Activity {
             }
             case "cold_send": {
                 JSONObject pending = coldPending; String watched = c.optString("watched");
-                JSONObject message = ColdQR.message(android.util.Base64.decode(request.getString("body"), android.util.Base64.DEFAULT), "signed");
+                byte[] answer = android.util.Base64.decode(request.getString("body"), android.util.Base64.DEFAULT);
+                if (ColdQR.newer(answer)) throw new Exception(ColdQR.NEWER_NOTE);
+                JSONObject message = ColdQR.message(answer, "signed");
                 if (pending == null || message == null || !pending.getString("session").equals(message.optString("session")) || !pending.getString("txid").equals(message.optString("txid")))
                     throw new Exception("That isn't the signed answer for this payment. Nothing was sent.");
                 byte[] bytes = java.util.Base64.getDecoder().decode(message.getString("intent"));
@@ -1518,7 +1606,9 @@ public final class MainActivity extends Activity {
             }
             case "cold_review": {
                 if (!"signer".equals(c.optString("role"))) throw new Exception("This phone isn't the cold signer.");
-                JSONObject message = ColdQR.message(android.util.Base64.decode(request.getString("body"), android.util.Base64.DEFAULT), "request");
+                byte[] scanned = android.util.Base64.decode(request.getString("body"), android.util.Base64.DEFAULT);
+                if (ColdQR.newer(scanned)) throw new Exception(ColdQR.NEWER_NOTE);
+                JSONObject message = ColdQR.message(scanned, "request");
                 String owner = ownerAddress();
                 if (message == null || !owner.equals(message.optString("owner")) || !WalletKeys.validAddress(message.optString("to")) || !message.optString("amount").matches("[0-9]{1,20}")
                     || !message.optString("fee").matches("[0-9]{1,20}") || !message.optString("review").matches("[0-9a-f]{64}") || !message.optString("chain").matches("[0-9a-f]{64}") || !message.optString("session").matches("[0-9a-fA-F]{8}"))
@@ -1538,6 +1628,8 @@ public final class MainActivity extends Activity {
                 JSONObject reviewed = coldReview;
                 if (reviewed == null || !"signer".equals(c.optString("role"))) throw new Exception("Scan a payment first.");
                 if (!coldOffline()) throw new Exception("This phone isn't offline. Nothing was signed.");
+                // iOS 68: the key passphrase is typed again before every cold signature.
+                store.verifyPassphrase(request.optString("passphrase"));
                 confirmUser("Approve this cold wallet payment");
                 // Checked again after the unlock, right before the key is used.
                 if (!coldOffline() || !ownerAddress().equals(reviewed.getJSONObject("request").getString("owner"))) throw new Exception("This phone isn't offline. Nothing was signed.");
@@ -1849,7 +1941,7 @@ public final class MainActivity extends Activity {
     static void indexPendingHeights() {
         try {
             long now = System.currentTimeMillis();
-            if (data == null || indexChecking || receiptWorkPaused() || now - lastIndexCheck < 60_000 || offline() || data.optBoolean("paranoid_mode") || data.optBoolean("protected_route")) return;
+            if (data == null || indexChecking || receiptWorkPaused() || now - lastIndexCheck < 60_000 || offline() || data.optBoolean("paranoid_mode") || routeOn()) return;
             if (!data.has("seed_hex") || watchMode()) return;
             JSONArray packets = data.getJSONArray("prepared_payments"); boolean want = false;
             for (int i = 0; i < packets.length() && !want; i++) { JSONObject p = packets.getJSONObject(i); want = !p.has("indexed_height") && !p.has("replaced_by") && now - p.optLong("created_ms", now) < 6 * 3600_000L; }
@@ -1882,7 +1974,7 @@ public final class MainActivity extends Activity {
     private static volatile boolean crossChecking;
     static void crossCheckIfDue() {
         try {
-            if (data == null || crossChecking || offline() || data.optBoolean("paranoid_mode") || data.optBoolean("protected_route")) return;
+            if (data == null || crossChecking || offline() || data.optBoolean("paranoid_mode") || routeOn()) return;
             if (data.getJSONObject("chain").optLong("height") == 0) return;
             final String owner = ownerAddress(); if (!WalletKeys.validAddress(owner)) return;
             JSONObject last = data.optJSONObject("source_check"); long now = System.currentTimeMillis();
@@ -1922,7 +2014,7 @@ public final class MainActivity extends Activity {
     }
     static void checkOtherWallets() {
         try {
-            if (data == null || otherChecking || lowMemoryFirstSync() || watchMode() || !data.has("seed_hex") || offline() || data.optBoolean("paranoid_mode") || data.optBoolean("protected_route") || receiptWorkPaused()) return;
+            if (data == null || otherChecking || lowMemoryFirstSync() || watchMode() || !data.has("seed_hex") || offline() || data.optBoolean("paranoid_mode") || routeOn() || receiptWorkPaused()) return;
             JSONObject wallet = WalletAccounts.active(data); if (wallet == null) return;
             JSONArray accounts = wallet.optJSONArray("accounts"); if (accounts == null || accounts.length() < 2) return;
             JSONObject seen = data.optJSONObject("other_balances"); if (seen == null) { seen = new JSONObject(); data.put("other_balances", seen); }
@@ -1977,7 +2069,7 @@ public final class MainActivity extends Activity {
     static void saveBackgroundWatch() {
         try {
             if (data == null || application == null) return;
-            boolean allowed = !offline() && !data.optBoolean("paranoid_mode") && !data.optBoolean("protected_route")
+            boolean allowed = !offline() && !data.optBoolean("paranoid_mode") && !routeOn()
                 && (WalletAlerts.on(application, WalletAlerts.BALANCE) || WalletAlerts.on(application, WalletAlerts.SENDS));
             JSONArray wallets = new JSONArray();
             if (allowed) {
@@ -2185,7 +2277,7 @@ public final class MainActivity extends Activity {
                 if (!WalletKeys.validAddress(pasted)) throw new Exception("Clipboard does not contain a valid Parano1d address.");
                 return new JSONObject().put("address", pasted);
             }
-            case "offline_mode": { setOffline(request.getBoolean("enabled"), false); return view(); }
+            case "offline_mode": { if (!request.getBoolean("enabled") && coldSignerMode()) throw new Exception("This phone is a cold signer. Stop cold mode first."); setOffline(request.getBoolean("enabled"), false); return view(); }
             case "online_delivery": {
                 // Settings → Chat → Online message delivery. Off = nearby-only; the user's choice is kept.
                 boolean on = request.getBoolean("enabled");
@@ -2209,7 +2301,7 @@ public final class MainActivity extends Activity {
             case "scan_qr": {
                 String kind = request.getString("kind"), scanId = request.getString("scan_id");
                 if (kind.equals("gift")) requireGiftCards();
-                if (!(kind.equals("address") || kind.equals("contact") || kind.equals("mining") || kind.equals("gift")) || !scanId.matches("[0-9]{1,12}")) throw new Exception("Choose an address or contact to scan.");
+                if (!(kind.equals("address") || kind.equals("contact") || kind.equals("mining") || kind.equals("gift") || kind.equals("vpn")) || !scanId.matches("[0-9]{1,12}")) throw new Exception("Choose an address or contact to scan.");
                 if (pendingScanId != null) throw new Exception("Finish the current scan first.");
                 pendingScanKind = kind; pendingScanId = scanId;
                 runOnUiThread(() -> {
@@ -2235,8 +2327,45 @@ public final class MainActivity extends Activity {
             // Audit 177b: Message requests. Names are as the sender claims; accepting is only by adding their own invitation.
             case "requests_open": {
                 String sender = request.getString("sender"); if (!sender.matches("[0-9a-f]{64}")) throw new Exception("Choose a request.");
-                return new JSONObject().put("sender", sender).put("messages", ChatInbox.requestMessages(requests(), sender));
+                return new JSONObject().put("sender", sender).put("messages", ChatInbox.requestMessages(requests(), sender)).put("kind", requestKind(sender));
             }
+            // iOS 58/60: private chat requests (send from #parano1d, accept, cancel).
+            case "chat_request_send": {
+                JSONObject card = ChatRequests.card(request.optJSONObject("card"));
+                if (card == null) throw new Exception("This member can't receive requests.");
+                sealRequest("request", card, request.optString("note")); store.save(data); flushOutbox(); return view();
+            }
+            case "chat_request_accept": {
+                String sender = request.getString("sender"); if (!sender.matches("[0-9a-f]{64}")) throw new Exception("Choose a request.");
+                JSONObject newest = null; JSONArray list = requests().optJSONArray("messages");
+                for (int i = 0; list != null && i < list.length(); i++) {
+                    JSONObject m = list.getJSONObject(i); JSONObject from = m.optJSONObject("sender");
+                    if (from == null || !sender.equals(from.optString("id"))) continue;
+                    JSONObject message = m.optJSONObject("message"); JSONObject parsed = message == null || !"text".equals(message.optString("type")) ? null : ChatRequests.parse(message.optString("text"));
+                    if (parsed != null && (newest == null || m.optLong("created_ms") >= newest.optLong("created_ms"))) newest = new JSONObject(m.toString()).put("parsed", parsed);
+                }
+                if (newest == null || !newest.getJSONObject("parsed").optString("kind").equals("request")) throw new Exception("This isn't a private chat request, or it was withdrawn.");
+                JSONObject signer = ChatRequests.card(newest.getJSONObject("sender"));
+                JSONObject contact = core("contact_import", new JSONObject().put("uri", newest.getJSONObject("parsed").getString("invitation"))).getJSONObject("contact");
+                if (!ChatRequests.matches(contact, signer)) throw new Exception("This request's invitation doesn't match its sender, so it wasn't saved.");
+                confirmUser("Approve this private chat request");
+                addContact(contact); ChatInbox.accept(data, sender); ChatRequests.remove(data, sender);
+                String warning = null;
+                try { sealRequest("accepted", signer, ""); } catch (Exception notSent) { warning = "Saved. They'll be told once you're back online with Online message delivery on."; }
+                store.save(data); if (warning == null) flushOutbox();
+                JSONObject result = view(); if (warning != null) result.put("notice", warning); return result;
+            }
+            case "chat_request_cancel": {
+                String peer = request.getString("id"); if (!peer.matches("[0-9a-f]{64}")) throw new Exception("Choose a request.");
+                JSONObject card = ChatRequests.pendingCard(data, peer, System.currentTimeMillis());
+                if (card == null) return view();
+                ChatRequests.remove(data, peer); store.save(data); // forgotten here first: a later acceptance never adds them
+                String warning = null;
+                try { sealRequest("withdrawn", card, ""); store.save(data); flushOutbox(); }
+                catch (Exception notSent) { warning = "Cancelled on this phone. They may still see your request until you're back online."; }
+                JSONObject result = view(); if (warning != null) result.put("notice", warning); return result;
+            }
+            case "chat_requests_allow": { data.put("allow_chat_requests", request.getBoolean("enabled")); store.save(data); return view(); }
             case "requests_delete": { String sender = request.getString("sender"); if (!sender.matches("[0-9a-f]{64}")) throw new Exception("Choose a request."); discardRequests(sender); return view(); }
             case "requests_block": {
                 String sender = request.getString("sender"); if (!sender.matches("[0-9a-f]{64}")) throw new Exception("Choose a request.");
@@ -2330,7 +2459,19 @@ public final class MainActivity extends Activity {
                 data.put("settings", new JSONObject().put("relays", checked).put("rpc", rpc).put("rpc_backups", checkedBackups).put("theme", data.getJSONObject("settings").optString("theme", "system"))); connectionGeneration++; data.put("connection", new JSONObject().put("online", false)); nextInboxAttempt = 0; directClient.dispatcher().cancelAll(); store.save(data); poll(); return view();
             }
             case "join_group": if (!request.getString("room").equals("parano1d")) throw new Exception("This version uses the community chat"); return view();
-            case "import_contact": return addContact(core("contact_import", new JSONObject().put("uri", request.getString("uri"))).getJSONObject("contact"));
+            case "import_contact": {
+                JSONObject contact = core("contact_import", new JSONObject().put("uri", request.getString("uri"))).getJSONObject("contact");
+                boolean known = false; JSONArray saved = data.getJSONArray("contacts");
+                for (int i = 0; i < saved.length(); i++) known |= saved.getJSONObject(i).getString("id").equals(contact.getString("id"));
+                JSONObject result = addContact(contact);
+                // iOS 58: after adding someone from their invitation, send them a request so they can add you back with
+                // one tap. Skipped when they already messaged you; silent when delivery is off. Adding never depends on it.
+                if (!known && !ChatInbox.hasReceivedFrom(data, contact.getString("id"))) {
+                    JSONObject card = ChatRequests.card(contact);
+                    if (card != null) try { sealRequest("request", card, ""); store.save(data); flushOutbox(); result = view(); } catch (Exception skipped) { }
+                }
+                return result;
+            }
             case "add_contact": return addContact(request.getJSONObject("contact"));
             case "send": sendMessage(request.getString("chat"), request.getJSONObject("message")); data.getJSONObject("drafts").remove(request.getString("chat")); flushOutbox(); store.save(data); return view();
             case "save_draft": {
@@ -2377,7 +2518,7 @@ public final class MainActivity extends Activity {
             case "moderation_refresh": {
                 // Called by the UI only while #parano1d is open; the app is unlocked when ops run. Offline mode makes no request.
                 if (data.optJSONObject("connection") == null || !data.getJSONObject("connection").optBoolean("online") || !publicChatEnabled) return view();
-                final boolean tunnel = data.optBoolean("protected_route");
+                final boolean tunnel = routeOn();
                 final JSONObject copy = new JSONObject(data.toString());
                 new Thread(() -> {
                     try {
@@ -2455,15 +2596,50 @@ public final class MainActivity extends Activity {
                 application.startForegroundService(new Intent(application, DeliveryService.class)); data.put("background_delivery", true); store.save(data); return view();
             case "background_disable":
                 stopDelivery(); application.stopService(new Intent(application, DeliveryService.class)); return view();
+            // Bring-your-own VPN (owner, 6 Dec): import, remove, and what happens when it's down.
+            case "vpn_import": {
+                JSONObject config = WgConfig.parse(request.getString("text")); // refuses anything malformed
+                saveUserVpn(config); request.remove("text");
+                restartUserVpn();
+                return view();
+            }
+            // iOS 66: while a cold wallet code shows, full brightness and no screen timeout; both restored after.
+            case "screen_bright": {
+                final boolean on = request.getBoolean("on");
+                runOnUiThread(() -> {
+                    android.view.WindowManager.LayoutParams attrs = getWindow().getAttributes();
+                    attrs.screenBrightness = on ? 1f : android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE; getWindow().setAttributes(attrs);
+                    if (on) getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); else getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                });
+                return new JSONObject().put("on", on);
+            }
+            case "vpn_import_file": {
+                runOnUiThread(() -> { backupPickerActive = true; startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), 42); });
+                return new JSONObject().put("selecting", true);
+            }
+            case "vpn_remove": {
+                if (data.optBoolean("protected_route")) {
+                    pendingProtection = false; data.put("protected_route", false); protectedRoute = false; vpnDirect = false;
+                    core("route_set", new JSONObject()); tunnelCore(new JSONObject().put("op", "stop")); tunnelState = new JSONObject().put("enabled", false);
+                    connectionGeneration++; data.put("connection", new JSONObject().put("online", false)); nextInboxAttempt = 0;
+                }
+                saveUserVpn(null); store.save(data); poll(); return view();
+            }
+            case "vpn_block_when_down": {
+                data.put("vpn_block_when_down", request.getBoolean("enabled")); store.save(data);
+                if (data.optBoolean("protected_route") && !tunnelState.optBoolean("connected") && !systemVpnActive()) { // apply at once
+                    if (request.getBoolean("enabled")) { vpnDirect = false; core("route_set", new JSONObject().put("port", 65534).put("token", randomHex(32))); tunnelState.put("blocked", true).remove("direct"); }
+                    else { vpnDirect = true; core("route_set", new JSONObject()); tunnelState.put("direct", true).remove("blocked"); }
+                    connectionGeneration++;
+                }
+                return view();
+            }
             case "protection_enable":
+                if (userVpn() == null) throw new Exception("Import your VPN configuration first.");
                 if(data.getJSONObject("chain").optBoolean("running") && !data.getJSONObject("chain").optBoolean("automatic") && !activeChainOperation.equals("sync")) throw new Exception("Wait for the current wallet operation");
                 restartingWalletRoute=data.getJSONObject("chain").optBoolean("running");
                 nodeControl(false);
                 askNotificationPermission();
-                if (request.has("prefer_https")) {
-                    if (!data.has("tunnel_config")) data.put("tunnel_config", tunnelCore(new JSONObject().put("op", "keypair")));
-                    data.getJSONObject("tunnel_config").put("prefer_https", request.getBoolean("prefer_https"));
-                }
                 application.startForegroundService(new Intent(application, DeliveryService.class));
                 data.put("background_delivery", true);
                 if(data.getJSONObject("chain").optBoolean("running")) {
@@ -2476,7 +2652,7 @@ public final class MainActivity extends Activity {
                 if (data.getJSONObject("chain").optBoolean("running") && !data.getJSONObject("chain").optBoolean("automatic") && !activeChainOperation.equals("sync")) throw new Exception("Wait for the current wallet operation");
                 restartingWalletRoute=data.getJSONObject("chain").optBoolean("running");
                 nodeControl(false);
-                pendingProtection=false;
+                pendingProtection=false; vpnDirect=false;
                 data.put("protected_route", false); store.save(data); protectedRoute = false;
                 connectionGeneration++; data.put("connection", new JSONObject().put("online", false)); nextInboxAttempt = 0;
                 core("route_set", new JSONObject()); tunnelCore(new JSONObject().put("op", "stop"));
@@ -2501,7 +2677,7 @@ public final class MainActivity extends Activity {
                 return view();
             }
             case "tap_stop": if (tapPay != null) tapPay.stop(); tapState = new JSONObject(); return view();
-            case "nearby_start": runOnUiThread(this::startNearby); return view();
+            case "nearby_start": if (coldSignerMode()) throw new Exception("This phone is a cold signer. Bluetooth stays off."); runOnUiThread(this::startNearby); return view();
             case "nearby_stop": runOnUiThread(() -> stopService(new Intent(this, NearbyService.class))); return view();
             case "nearby_scan": NearbyService.scan(); return view();
             case "nearby_connect": NearbyService.connect(request.getString("address")); return view();
@@ -2692,6 +2868,52 @@ public final class MainActivity extends Activity {
         JSONArray contacts = data.getJSONArray("contacts"); for (int i = 0; i < contacts.length(); i++) if (contacts.getJSONObject(i).getString("id").equals(id)) return contacts.getJSONObject(i);
         throw new Exception("Add this contact first");
     }
+    /** Seal a request, acceptance or withdrawal to a public card. Not kept as a chat message on this phone. */
+    private static void sealRequest(String kind, JSONObject card, String note) throws Exception {
+        if (offline()) throw new Exception("Offline mode is on. Reconnect to send.");
+        JSONArray relays = data.getJSONObject("settings").optJSONArray("relays");
+        if (relays == null || relays.length() == 0) throw new Exception("Turn on Online message delivery in Settings → Chat to send requests.");
+        if (!data.has("profile") || data.optString("invite").isEmpty()) throw new Exception("Set up private chat first: Chat → Private.");
+        String peer = card.getString("id");
+        if (peer.equals(data.getJSONObject("profile").getString("id"))) throw new Exception("That's you.");
+        if (ChatInbox.blocked(data, peer)) throw new Exception("You blocked this person. Unblock them first.");
+        JSONObject message = new JSONObject().put("type", "text").put("text", ChatRequests.compose(kind, note, data.getString("invite")));
+        JSONObject destination = new JSONObject().put("type", "direct").put("contact", card);
+        JSONObject envelope = core("seal", new JSONObject().put("sender", data.getJSONObject("profile")).put("destination", destination).put("message", message)).getJSONObject("envelope");
+        int envelopeBytes = envelope.toString().getBytes(StandardCharsets.UTF_8).length;
+        if (data.getJSONArray("outbox").toString().getBytes(StandardCharsets.UTF_8).length + envelopeBytes > 4 * 1024 * 1024) throw new Exception("Outgoing queue is full. Reconnect before sending more messages.");
+        if (kind.equals("request")) ChatRequests.addPending(data, card, System.currentTimeMillis());
+        data.getJSONArray("outbox").put(envelope); retainEnvelope(envelope);
+    }
+    /** On the requester's phone: an "accepted" reply to a request this phone sent, from that same identity and key. */
+    private static boolean acceptedReply(JSONObject sender, JSONObject message) throws Exception {
+        if (message == null || !"text".equals(message.optString("type"))) return false;
+        JSONObject parsed = ChatRequests.parse(message.optString("text"));
+        if (parsed == null || !parsed.optString("kind").equals("accepted")) return false;
+        JSONObject sent = ChatRequests.pendingCard(data, sender.optString("id"), System.currentTimeMillis());
+        if (sent == null || !ChatRequests.matches(sender, sent)) return false;
+        JSONObject contact;
+        try { contact = core("contact_import", new JSONObject().put("uri", parsed.getString("invitation"))).getJSONObject("contact"); } catch (Exception invalid) { return false; }
+        if (!ChatRequests.matches(contact, sent)) return false;
+        ChatRequests.remove(data, sender.getString("id"));
+        return true; // the caller then saves them as a contact, as for any accepted sender
+    }
+    private static String requestKind(String sender) throws Exception {
+        JSONArray list = requests().optJSONArray("messages"), mine = new JSONArray();
+        for (int i = 0; list != null && i < list.length(); i++) { JSONObject m = list.getJSONObject(i); if (m.optJSONObject("sender") != null && sender.equals(m.getJSONObject("sender").optString("id"))) mine.put(m); }
+        String kind = ChatRequests.latestKind(mine); return kind == null ? "" : kind;
+    }
+    private static JSONArray requestRows() throws Exception {
+        JSONArray rows = ChatInbox.requestSummary(requests());
+        for (int i = 0; i < rows.length(); i++) rows.getJSONObject(i).put("kind", requestKind(rows.getJSONObject(i).getString("id")));
+        return rows;
+    }
+    private static JSONArray sentRequestRows() throws Exception {
+        JSONArray list = ChatRequests.pending(data, System.currentTimeMillis()), rows = new JSONArray();
+        for (int i = list.length() - 1; i >= 0; i--) { JSONObject card = list.getJSONObject(i).getJSONObject("card");
+            rows.put(new JSONObject().put("id", card.getString("id")).put("name", card.optString("name")).put("sent_ms", list.getJSONObject(i).optLong("sent_ms"))); }
+        return rows;
+    }
     private static JSONObject addContact(JSONObject contact) throws Exception {
         String id = contact.getString("id"); if (!id.matches("[0-9a-f]{64}")) throw new Exception("Invalid contact identity");
         if (id.equals(data.getJSONObject("profile").getString("id"))) return view();
@@ -2843,7 +3065,8 @@ public final class MainActivity extends Activity {
         String ownId = ChatInbox.ownId(data); long bridgeNow = System.currentTimeMillis(); java.util.List<JSONObject> carried = new java.util.ArrayList<>();
         for (int i = 0; i < allowed.length(); i++) { JSONObject e = allowed.getJSONObject(i); if (ownId.equals(ChatInbox.envelopeSender(e))) { if (chosen.length() < 8) chosen.put(e); } else carried.add(e); }
         final Set<String> bridging = new HashSet<>();
-        if (!carried.isEmpty() && MeshBridge.due(lastBridgeRun, bridgeNow)) {
+        // iOS 65 review fix 3: Parano1d mode means server use only for your own private chat, so strangers' packets wait.
+        if (!carried.isEmpty() && !data.optBoolean("paranoid_mode") && MeshBridge.due(lastBridgeRun, bridgeNow)) {
             java.util.List<String> ids = MeshBridge.pending(carried, bridgedIds(), bridgeAttempts, bridgeNow);
             if (!ids.isEmpty()) lastBridgeRun = bridgeNow;
             for (JSONObject e : carried) if (ids.contains(e.optString("id"))) { chosen.put(e); bridging.add(e.optString("id")); bridgeAttempts.merge(e.optString("id"), 1, Integer::sum); }
@@ -2883,8 +3106,27 @@ public final class MainActivity extends Activity {
             } catch (Exception ignored) { } finally { deliveryBusy = false; if (!delivered.isEmpty() || !expired.isEmpty()) try { queueDelivery(); } catch (Exception ignored) {} } });
         });
     }
+    /** iOS 64: when Offline mode turns off or the app returns to the front, the room reloads at once; a request from
+     *  before the drop can't hold it busy (its result is dropped by generation); an empty room is tried once more 2.5 s on. */
+    private static volatile long inboxStartedGeneration = -1;
+    static void reloadRoom(boolean dropOld) {
+        try { chatWorker.execute(() -> { try {
+            if (data == null || offline() || !data.has("profile")) return;
+            if (dropOld && inboxBusy && inboxStartedGeneration == connectionGeneration) connectionGeneration++; // its answer is stale now
+            nextInboxAttempt = 0; queueInbox();
+        } catch (Exception ignored) { } }); } catch (RuntimeException busy) { }
+        new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> { try { chatWorker.execute(() -> { try {
+            if (data == null || offline()) return;
+            boolean empty = true; JSONArray list = data.getJSONArray("messages");
+            for (int i = 0; i < list.length() && empty; i++) empty = !"g:parano1d".equals(list.getJSONObject(i).optString("chat"));
+            if (empty) { nextInboxAttempt = 0; queueInbox(); }
+        } catch (Exception ignored) { } }); } catch (RuntimeException busy) { } }, 2500);
+    }
     private static void queueInbox() throws Exception {
-        if (inboxBusy || tunnelStarting || System.currentTimeMillis() < nextInboxAttempt) return;
+        // A request started before a reconnect (older generation) no longer holds the room: a fresh one may queue behind it.
+        if (inboxBusy && inboxStartedGeneration == connectionGeneration || tunnelStarting || System.currentTimeMillis() < nextInboxAttempt) return;
+        if (inboxBusy && inboxWorker instanceof ThreadPoolExecutor && ((ThreadPoolExecutor) inboxWorker).getQueue().size() > 0) return;
+        inboxStartedGeneration = connectionGeneration;
         JSONObject snapshot = new JSONObject();
         for (String key : new String[]{"settings", "cursors", "profile", "seed_hex", "connection", "paranoid_mode"}) snapshot.put(key, data.get(key));
         final JSONObject frozen = new JSONObject(snapshot.toString()); inboxBusy = true;
@@ -2946,8 +3188,8 @@ public final class MainActivity extends Activity {
                 }
             }
             final boolean connected = online, immediate = streaming, transportFailed=networkFailed;
-            chatWorker.execute(() -> { inboxBusy = false;
-                if (generation != connectionGeneration) { nextInboxAttempt = 0; try { queueInbox(); } catch (Exception ignored) {} return; }
+            chatWorker.execute(() -> { if (generation == inboxStartedGeneration) inboxBusy = false;
+                if (generation != connectionGeneration) { if (generation == inboxStartedGeneration) { nextInboxAttempt = 0; try { queueInbox(); } catch (Exception ignored) {} } return; }
                 try {
                 boolean reconnected = connected && (!data.has("connection") || !data.getJSONObject("connection").optBoolean("online"));
                 boolean changed = !data.has("connection") || data.getJSONObject("connection").optBoolean("online") != connected;
@@ -2991,6 +3233,8 @@ public final class MainActivity extends Activity {
                     // Audit 177: one gate before anything is saved. Blocked: dropped (ID remembered), the cursor still advances.
                     // Not accepted: Message requests (no notification, no Wear, no unread count).
                     String route = ChatInbox.decide(data, sender.getString("id"));
+                    if (route.equals(ChatInbox.REQUEST) && acceptedReply(sender, opened.optJSONObject("message"))) route = ChatInbox.ACCEPT;
+                    else if (route.equals(ChatInbox.REQUEST) && !data.optBoolean("allow_chat_requests", true)) route = ChatInbox.DROP;
                     if (!route.equals(ChatInbox.ACCEPT)) {
                         String messageId = opened.getString("id");
                         if (route.equals(ChatInbox.REQUEST) && !opened.getJSONObject("message").optString("type").equals("relay_update")) {
@@ -3229,44 +3473,101 @@ public final class MainActivity extends Activity {
         if (!response.optBoolean("ok")) throw new Exception(response.optString("error", "Protected connection unavailable"));
         return response.getJSONObject("result");
     }
+    /** Bring-your-own VPN (owner, 6 Dec): true while the person's VPN is down and they allowed going direct, or while the
+     *  phone's own VPN already carries everything. The wallet then connects as it does with the setting off. */
+    static volatile boolean vpnDirect;
+    static volatile String vpnNotice; // shown once after a file import
+    static boolean routeOn() { JSONObject loaded = data; return loaded != null && loaded.optBoolean("protected_route") && !vpnDirect; }
+    private static SecureStore vpnStore;
+    /** The imported configuration (holds a private key): its own encrypted file, never in data, view, backups or logs. */
+    private static JSONObject userVpn() throws Exception {
+        if (vpnStore == null) vpnStore = new SecureStore(application, "vpn.pmc", 64 * 1024);
+        JSONObject saved = readSide(vpnStore); return saved.has("private_key") ? saved : null;
+    }
+    private static void saveUserVpn(JSONObject config) throws Exception {
+        if (vpnStore == null) vpnStore = new SecureStore(application, "vpn.pmc", 64 * 1024);
+        vpnStore.save(config == null ? new JSONObject() : config);
+    }
+    static boolean systemVpnActive() {
+        try {
+            android.net.ConnectivityManager connectivity = application.getSystemService(android.net.ConnectivityManager.class);
+            android.net.Network active = connectivity.getActiveNetwork(); if (active == null) return false;
+            android.net.NetworkCapabilities caps = connectivity.getNetworkCapabilities(active);
+            return caps != null && caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN); // our tunnel is in-app, never an Android VPN
+        } catch (Exception unknown) { return false; }
+    }
+    private static JSONObject myVpnView() throws Exception {
+        JSONObject saved = null; try { saved = userVpn(); } catch (Exception unreadable) { }
+        return new JSONObject().put("saved", saved != null).put("summary", saved == null ? null : WgConfig.summary(saved))
+            .put("block_when_down", data.optBoolean("vpn_block_when_down")).put("system_vpn", systemVpnActive()).put("direct", vpnDirect);
+    }
+    /** A newly imported configuration replaces the running one. A start that has to wait is retried by poll(). */
+    private static void restartUserVpn() {
+        try {
+            if (data == null || !data.optBoolean("protected_route")) return;
+            try { tunnelCore(new JSONObject().put("op", "stop")); } catch (Exception ignored) { }
+            protectedRoute = false; tunnelStarting = false; vpnDirect = false;
+            tunnelState = new JSONObject().put("enabled", true).put("checking", false).put("connected", false);
+            try { beginProtection(); } catch (Exception later) { nextProtectionAttempt = 0; }
+        } catch (Exception ignored) { }
+    }
     private static void beginProtection() throws Exception {
         if (tunnelStarting) return;
         nextProtectionAttempt = System.currentTimeMillis() + 20000;
         if (data.getJSONObject("chain").optBoolean("running")) throw new Exception("Wait for the current wallet operation");
         requireIdentity();
-        if (!data.has("tunnel_config")) data.put("tunnel_config", tunnelCore(new JSONObject().put("op", "keypair")));
-        JSONObject config = new JSONObject(data.getJSONObject("tunnel_config").toString());
-        config.put("token", randomHex(32));
-        config.put("network_handle", physicalNetwork().getNetworkHandle());
+        final JSONObject user = userVpn();
+        if (user == null) throw new Exception("Import your VPN configuration first (Settings › Connections › Use my VPN).");
+        data.put("protected_route", true); protectedRoute = true;
+        // The phone's own VPN is already up: don't start a second tunnel. The wallet's traffic already goes through it.
+        if (systemVpnActive()) {
+            vpnDirect = true; core("route_set", new JSONObject());
+            tunnelState = new JSONObject().put("enabled", true).put("checking", false).put("connected", false).put("system_vpn", true)
+                .put("problem", "VPN active: your phone's own VPN already carries the wallet's traffic, so a second one isn't started.");
+            store.save(data); publishView(); return;
+        }
+        final String token = randomHex(32);
+        final android.net.Network network = physicalNetwork();
         javax.net.ssl.TrustManagerFactory trust = javax.net.ssl.TrustManagerFactory.getInstance(javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm());
-        trust.init((java.security.KeyStore)null); JSONArray roots = new JSONArray();
+        trust.init((java.security.KeyStore)null); final JSONArray roots = new JSONArray();
         for (javax.net.ssl.TrustManager manager : trust.getTrustManagers()) if (manager instanceof javax.net.ssl.X509TrustManager) for (java.security.cert.X509Certificate certificate : ((javax.net.ssl.X509TrustManager)manager).getAcceptedIssuers()) roots.put(android.util.Base64.encodeToString(certificate.getEncoded(), android.util.Base64.NO_WRAP));
-        config.put("root_certificates", roots);
-        data.put("protected_route", true); connectionGeneration++; data.put("connection", new JSONObject().put("online", false)); nextInboxAttempt = 0; store.save(data); protectedRoute = true; directClient.dispatcher().cancelAll();
-        core("route_set", new JSONObject().put("port", 65534).put("token", config.getString("token")));
+        final boolean block = data.optBoolean("vpn_block_when_down");
+        connectionGeneration++; data.put("connection", new JSONObject().put("online", false)); nextInboxAttempt = 0; store.save(data); directClient.dispatcher().cancelAll();
+        if (block || !vpnDirect) { vpnDirect = false; core("route_set", new JSONObject().put("port", 65534).put("token", token)); } // nothing leaves directly while starting
         tunnelStarting = true; tunnelState = new JSONObject().put("enabled", true).put("checking", true);
-        JSONObject auth = core("read_auth", new JSONObject().put("path", "/v1/tunnel/" + config.getString("public_key")));
-        JSONObject enrollment = new JSONObject().put("id", data.getJSONObject("profile").getString("id")).put("public_key", config.getString("public_key")).put("time_ms", Long.parseLong(auth.getString("time_ms"))).put("signature", auth.getString("signature"));
         deliveryWorker.execute(() -> {
             JSONObject result = null; String problem = null;
             try {
-                if (!config.has("relay_token")) { JSONObject registered = httpDirect("https://chat.parano1d.org", "/v1/tunnel/enroll", enrollment, null); for (String key : new String[]{"address", "endpoint", "server_public_key", "parameters", "relay_id", "relay_token"}) config.put(key, registered.get(key)); }
-                result = tunnelCore(new JSONObject().put("op", "start").put("config", config));
+                // The endpoint's name is looked up on the phone's own network, then the tunnel starts with its address.
+                String host = user.getString("endpoint_host"); int colon = host.lastIndexOf(':');
+                String name = host.substring(0, colon).replace("[", "").replace("]", ""), port = host.substring(colon + 1);
+                java.net.InetAddress address = network.getAllByName(name)[0];
+                String endpoint = (address instanceof java.net.Inet6Address ? "[" + address.getHostAddress().replaceAll("%.*$", "") + "]" : address.getHostAddress()) + ":" + port;
+                JSONObject config = new JSONObject(user.toString()).put("endpoint", endpoint); config.remove("endpoint_host");
+                result = tunnelCore(new JSONObject().put("op", "start_user").put("user", config)
+                    .put("config", new JSONObject().put("token", token).put("network_handle", network.getNetworkHandle()).put("root_certificates", roots)));
                 tunnelCore(new JSONObject().put("op", "request").put("url", "https://chat.parano1d.org/healthz").put("method", "GET"));
                 result = tunnelCore(new JSONObject().put("op", "status"));
                 if (!protectedRoute) throw new InterruptedException("Connection cancelled");
-                nativeResult(new JSONObject().put("op", "route_set").put("port", result.getInt("proxy_port")).put("token", config.getString("token")));
-            } catch (Exception error) { problem = error.getMessage(); if (BuildConfig.DEBUG) android.util.Log.d("Paramo1dConnection", "Protected route: " + error.getClass().getSimpleName() + ": " + problem); }
+                nativeResult(new JSONObject().put("op", "route_set").put("port", result.getInt("proxy_port")).put("token", token));
+            } catch (Exception error) { problem = error.getMessage() == null ? "unavailable" : error.getMessage(); } // never logged: it can name the person's server
             final JSONObject checked = result; final String failure = problem;
             chatWorker.execute(() -> { try {
                 tunnelStarting = false;
-                if (!protectedRoute) { core("route_set", new JSONObject()); tunnelCore(new JSONObject().put("op", "stop")); tunnelState = new JSONObject().put("enabled", false); publishView(); return; }
-                protectionFailures = failure == null ? 0 : protectionFailures + 1; nextProtectionAttempt = System.currentTimeMillis() + Math.min(60000, 10000L * (1 + protectionFailures)); config.remove("token"); config.remove("root_certificates"); config.remove("network_handle"); data.put("tunnel_config", config); store.save(data);
+                if (!protectedRoute) { core("route_set", new JSONObject()); tunnelCore(new JSONObject().put("op", "stop")); tunnelState = new JSONObject().put("enabled", false); vpnDirect = false; publishView(); return; }
+                protectionFailures = failure == null ? 0 : protectionFailures + 1; nextProtectionAttempt = System.currentTimeMillis() + Math.min(60000, 10000L * (1 + protectionFailures));
                 tunnelState = new JSONObject().put("enabled", true).put("checking", false).put("connected", failure == null);
-                if (failure == null && checked != null) tunnelState.put("transport", checked.optString("transport"));
-                if (failure != null) tunnelState.put("problem", failure.contains("EPERM") || failure.contains("Binding socket") ? "Your other VPN blocks direct connections. Exclude Parano1d in its per-app settings, then retry." : "Protected connection could not reach the network. Retry or connect nearby.");
-                if(failure==null) nextNodeAttempt=0;
-                publishView(); if (failure == null) poll();
+                if (failure == null) { vpnDirect = false; if (checked != null) tunnelState.put("transport", checked.optString("transport")); nextNodeAttempt = 0; }
+                else if (data.optBoolean("vpn_block_when_down")) {
+                    vpnDirect = false; // stays on the dead route: nothing goes out directly
+                    tunnelState.put("blocked", true).put("problem", failure.contains("EPERM") || failure.contains("Binding socket") ? "Another VPN app blocks this one. Exclude Parano1d in its per-app settings, or turn this one off." : "Your VPN is down. Wallet traffic is blocked until it reconnects (you chose this). Retrying.");
+                } else {
+                    // Said plainly, never silent: the wallet goes direct until the person's VPN is back.
+                    vpnDirect = true; core("route_set", new JSONObject()); try { tunnelCore(new JSONObject().put("op", "stop")); } catch (Exception ignored) { }
+                    tunnelState.put("direct", true).put("problem", "Your VPN is down. Wallet traffic is going directly, without your VPN, until it reconnects. Retrying.");
+                    connectionGeneration++; nextNodeAttempt = 0;
+                }
+                publishView(); poll();
             } catch (Exception ignored) { } });
         });
     }
@@ -3672,6 +3973,13 @@ public final class MainActivity extends Activity {
                             || text.replaceAll("[\\s-]", "").matches("[0-9a-fA-F]{64}") || text.replaceAll("\\s", "").matches("p1wenc1\\.[A-Za-z0-9_-]{22}\\.[A-Za-z0-9_-]{16}\\.[A-Za-z0-9_-]{64}"));
                         response = ok ? new JSONObject().put("kind", "gift").put("text", text) : new JSONObject().put("error", "That isn't a gift card or paper wallet QR.");
                     }
+                    else if ("vpn".equals(kind)) {
+                        // A VPN provider's WireGuard QR: imported here, so its private key never reaches the app's screens.
+                        JSONObject config = WgConfig.parse(contents); saveUserVpn(config);
+                        response = new JSONObject().put("kind", "vpn").put("imported", true);
+                        restartUserVpn();
+                        publishView();
+                    }
                     else if ("mining".equals(kind)) {
                         String code = Mining.parseCode(contents);
                         response = code == null ? new JSONObject().put("error", "That isn't a Parano1d World mining pairing QR. Use the one on your mining computer's dashboard.") : new JSONObject().put("kind", "mining").put("text", code);
@@ -3686,7 +3994,24 @@ public final class MainActivity extends Activity {
             return;
         }
         if (unlockedSystemFlows.remove(request)) appLock.opened();
-        if ((request == 40 || request == 41) && backupPickerActive) { backupPickerActive = false; appLock.opened(); }
+        if ((request == 40 || request == 41 || request == 42) && backupPickerActive) { backupPickerActive = false; appLock.opened(); }
+        if (request == 42 && result == RESULT_OK && intent != null && intent.getData() != null) {
+            final android.net.Uri picked = intent.getData();
+            chatWorker.execute(() -> {
+                String notice;
+                try (java.io.InputStream input = getContentResolver().openInputStream(picked)) {
+                    byte[] bytes = new byte[16 * 1024 + 1]; int total = 0, n;
+                    while (total < bytes.length && (n = input.read(bytes, total, bytes.length - total)) > 0) total += n;
+                    if (total > 16 * 1024) throw new WgConfig.Invalid("That file is too large to be a VPN configuration.");
+                    JSONObject config = WgConfig.parse(new String(bytes, 0, total, StandardCharsets.UTF_8)); java.util.Arrays.fill(bytes, (byte) 0);
+                    saveUserVpn(config);
+                    restartUserVpn();
+                    notice = "VPN configuration imported.";
+                } catch (WgConfig.Invalid invalid) { notice = invalid.getMessage(); }
+                catch (Exception unreadable) { notice = "That file couldn't be read."; }
+                vpnNotice = notice; try { publishView(); } catch (Exception ignored) { }
+            });
+        }
         if (request == 40 && result == RESULT_OK && intent != null && pendingBackup != null) {
             String backup = pendingBackup; pendingBackup = null;
             chatWorker.execute(() -> { try {
@@ -3966,6 +4291,8 @@ public final class MainActivity extends Activity {
         if (own) {
             // Audit 177: the same inbound gate as the online inbox, before anything is saved.
             JSONObject from = opened.getJSONObject("sender"); String route = ChatInbox.decide(data, from.getString("id"));
+            if (route.equals(ChatInbox.REQUEST) && acceptedReply(from, opened.optJSONObject("message"))) route = ChatInbox.ACCEPT;
+            else if (route.equals(ChatInbox.REQUEST) && !data.optBoolean("allow_chat_requests", true)) route = ChatInbox.DROP;
             if (route.equals(ChatInbox.DROP) || route.equals(ChatInbox.REQUEST) && opened.getJSONObject("message").optString("type").equals("relay_update")) {
                 ChatInbox.tombstone(data, id, System.currentTimeMillis()); store.save(data); return new JSONObject().put("id", id).put("new", false);
             }

@@ -50,8 +50,10 @@ async function extras(page) {
       if (request.op === 'book_remove') { window.testBook.entries = window.testBook.entries.filter(e => e.address !== request.address); return reply(window.testBook); }
       if (request.op === 'category_save') { window.testBook.categories.push({ name: request.name, icon: request.icon }); return reply(window.testBook); }
       // iOS 61 cold wallet: the native side owns every rule; this mock only keeps the role and what the screens draw.
+      if (request.op === 'screen_bright') return reply({ on: request.on });
       if (request.op.startsWith('cold_')) {
         s.cold = { ...(window.testCold || {}), ...(s.cold || {}) };
+        if (request.op === 'cold_prepare') return view();
         if (request.op === 'cold_role') { if (request.role === 'signer' && !s.cold.offline) return fail('Turn on Airplane mode first.'); s.cold.role = request.role; }
         if (request.op === 'cold_cancel') { delete s.cold.review; delete s.cold.answer; delete s.cold.pending; }
         if (request.op === 'cold_scan') return reply({});
@@ -935,19 +937,58 @@ const calls = (page, op) => page.evaluate((o) => testCalls.filter(c => c.op === 
       assert.match(await modalText(pg), /Airplane mode on, Wi-Fi and Bluetooth off/);
       await pg.locator('#cold-be-watcher').click();
       await pg.waitForSelector('#cold-scan-address');
-      await pg.evaluate(() => { const v = JSON.parse(JSON.stringify(state)); v.cold = { role: 'watch', watched: 'o1coldfixture', balance: { amount: '12.5', height: 371040 },
+      await pg.evaluate(() => { const v = JSON.parse(JSON.stringify(state)); window.testState.cold = v.cold = { role: 'watch', watched: 'o1coldfixture', balance: { amount: '12.5', height: 371040 },
         pending: { frames: ['P1C1/0a1b2c3d/0/2/AAAA', 'P1C1/0a1b2c3d/1/2/BBBB'], to: 'o1recipientfixture', amount: '1000000', fee: '1000', through: 371100 } }; paramo1dUpdate(v); });
       await pg.waitForSelector('#cold-scan-signed');
       assert.match(await modalText(pg), /12\.5 NOID[\s\S]*Scan this with the cold phone[\s\S]*Scan the cold phone’s answer/i);
       assert.ok(await pg.locator('#modal-content svg').count() >= 1, 'the request code is drawn');
-      await pg.evaluate(() => { const v = JSON.parse(JSON.stringify(state)); v.cold = { role: 'signer', offline: false, backed_up: true, review: { to: 'o1recipientfixture', amount_micronoid: '1000000', fee_micronoid: '1000' } }; paramo1dUpdate(v); });
-      await pg.waitForSelector('#cold-approve');
+      // iOS 66: brightness up while a code shows, a position bar, Slower, highlighted address.
+      await pg.waitForFunction(() => testCalls.some(c => c.op === 'screen_bright' && c.on === true));
+      assert.equal(await pg.locator('.cold-qr-position-fill').count(), 1);
+      await pg.locator('#cold-qr-slower').click(); assert.equal(await pg.locator('#cold-qr-slower').innerText(), 'Faster');
+      assert.equal(await pg.locator('#modal-content .cold-address mark').count(), 2, 'first 7 and last 5 highlighted');
+      // Send everything (iOS 65): no amount, the whole balance minus the fee.
+      await pg.evaluate(() => { const v = JSON.parse(JSON.stringify(state)); window.testState.cold = v.cold = { role: 'watch', watched: 'o1coldfixture', balance: { amount: '12.5', height: 371040 } }; paramo1dUpdate(v); });
+      await pg.waitForSelector('#cold-send-all');
+      await pg.locator('#cold-send-all').check();
+      await pg.getByText('Moves the whole balance, minus the network fee.').waitFor();
+      await pg.locator('#modal-content input[placeholder="o1…"]').fill('o1recipientfixture');
+      await pg.locator('#cold-prepare').click();
+      await pg.waitForFunction(() => testCalls.some(c => c.op === 'cold_prepare' && c.all === true && !('amount' in c)));
+      // Cold mode (iOS 65): the signer's whole app is the signer screen with a COLD banner; a full-screen warning
+      // covers it while any network or Bluetooth is on; Approve stays off until the phone is offline.
+      await pg.evaluate(() => { const v = JSON.parse(JSON.stringify(state)); window.testState.cold = v.cold = { role: 'signer', offline: false, network: true, bluetooth: 'on', backed_up: true, sealed: true, already_signed_ms: Date.UTC(2026, 11, 6, 15), review: { to: 'o1recipientfixture', amount_micronoid: '1000000', fee_micronoid: '1000' } }; paramo1dUpdate(v); });
+      await pg.waitForSelector('#cold-home #cold-approve');
+      assert.equal(await pg.locator('#modal').evaluate(n => n.open), false, 'cold mode replaces the app, not a dialog');
+      assert.equal(await pg.locator('#cold-banner').innerText(), 'COLD · NOT OFFLINE');
+      assert.match(await pg.locator('#cold-exposed').innerText(), /This cold phone is not offline[\s\S]*Send everything[\s\S]*Internet: On · Bluetooth: On/);
       assert.equal(await pg.locator('#cold-approve').isDisabled(), true, 'never signs while online');
-      await pg.evaluate(() => { const v = JSON.parse(JSON.stringify(state)); v.cold.offline = true; paramo1dUpdate(v); });
+      assert.match(await pg.locator('#cold-already-signed').innerText(), /You already signed this exact payment on/);
+      assert.match(await pg.locator('#cold-review-total').innerText(), /Total leaving this wallet: 1\.001/);
+      assert.equal(await pg.locator('#cold-home .cold-address mark').count(), 2);
+      await pg.evaluate(() => { const v = JSON.parse(JSON.stringify(state)); v.cold.offline = true; v.cold.network = false; v.cold.bluetooth = 'off'; window.testState.cold = JSON.parse(JSON.stringify(v.cold)); paramo1dUpdate(v); });
       await pg.waitForFunction(() => document.querySelector('#cold-approve') && !document.querySelector('#cold-approve').disabled);
+      assert.equal(await pg.locator('#cold-sign-passphrase').count(), 1, 'the key passphrase is typed before signing');
+      await pg.evaluate(() => { const v = JSON.parse(JSON.stringify(state)); v.cold.sealed = false; window.testState.cold.sealed = false; paramo1dUpdate(v); });
+      await pg.waitForFunction(() => document.querySelector('#cold-approve') && document.querySelector('#cold-approve').disabled);
+      await pg.evaluate(() => { const v = JSON.parse(JSON.stringify(state)); v.cold.sealed = true; window.testState.cold.sealed = true; paramo1dUpdate(v); });
+      await pg.waitForFunction(() => document.querySelector('#cold-approve') && !document.querySelector('#cold-approve').disabled);
+      assert.equal(await pg.locator('#cold-banner').innerText(), 'COLD · offline');
+      assert.equal(await pg.locator('#cold-exposed').count(), 0);
       await shot(pg, 'cold-signer');
-      await pg.evaluate(() => $('modal').close());
-      checks.push('iOS 61 cold wallet: signer only offline, watcher shows balance and the looping request code, Approve stays off until offline');
+      await pg.locator('#cold-stop').click();
+      await pg.waitForFunction(() => testCalls.some(c => c.op === 'cold_role' && c.role === ''));
+      await pg.waitForFunction(() => !document.getElementById('cold-home'));
+      if (await pg.locator('#modal').evaluate(n => n.open)) await pg.evaluate(() => $('modal').close());
+      checks.push('iOS 61/65 cold wallet: signer only offline, watcher shows balance and the looping request code, Send everything, cold mode (banner, full-screen warning, Stop), already-signed warning');
+      // iOS 65 review fixes 1 and 2: recent sends pruned when read; joined emoji kept unmarked.
+      const fixes = await pg.evaluate(() => {
+        localStorage.setItem('send.recent.v1', JSON.stringify([{ to: 'old', amount: '1', at: Date.now() - 11 * 60000 }]));
+        const read = DuplicateSend.entries(); const left = localStorage.getItem('send.recent.v1');
+        return { read: read.length, left, family: TokenSafety.displayName('Fam 👨\u200D👩\u200D👧'), cook: TokenSafety.displayName('Cook 👩🏽\u200D🍳'), sneaky: TokenSafety.displayName('Moon\u200DDog') };
+      });
+      assert.deepEqual(fixes, { read: 0, left: null, family: 'Fam 👨\u200D👩\u200D👧', cook: 'Cook 👩🏽\u200D🍳', sneaky: 'MoonDog · hidden characters removed' });
+      checks.push('iOS 65 review: recent sends removed when read, joined emoji kept unmarked, a hidden joiner between letters still removed');
 
       // iOS 63/259: fake-token marking (same cases as testFakeNOIDTokensAreMarkedAndHiddenCharactersShown).
       const tokens = await pg.evaluate(() => ({

@@ -22,8 +22,13 @@ window.ChatUI = (() => {
     }
   }, { rootMargin: '160px' }) : null;
 
+  function requestTitle(text) {
+    const m = String(text || '').match(/^Private chat (request|accepted|request withdrawn)\s*\n/);
+    return m ? (m[1] === 'request' ? 'Private chat request' : m[1] === 'accepted' ? 'Chat request accepted' : 'Chat request withdrawn') : null;
+  }
   function textOf(item) {
     const message = item.message;
+    if (message.type === 'text' && requestTitle(message.text)) return requestTitle(message.text);
     if (message.type === 'text') {
       if (ChatText.cancelOf(message.text)) return 'Request canceled';
       const parsed = ChatText.parse(message.text), reacted = ChatText.reactionLine(parsed);
@@ -44,6 +49,7 @@ window.ChatUI = (() => {
     return match && (quickEmoji.includes(match[1]) || [...match[1]].length <= 8 && !/\s/u.test(match[1])) ? { target: parsed.reply.id, emoji: match[1] } : null; // iOS 42 #31: any short mark
   }
   function preview(message) {
+    if (message.type === 'text' && requestTitle(message.text)) return requestTitle(message.text);
     if (message.type === 'text' && Avatars.displayText(message.text)) return Avatars.displayText(message.text);
     if (message.type === 'text' && ChatText.cancelOf(message.text)) return 'Request canceled';
     if (message.type === 'text') {
@@ -241,7 +247,9 @@ window.ChatUI = (() => {
     if (!mine && !direct) article.append(WarriorAvatar.node(item.sender.id, item.sender.name, 'button', { class: 'avatar message-avatar', onclick: () => showContact(item.sender), 'aria-label': `Open ${item.sender.name}` }, { publicOnly: true }));
     const body = element('div', { class: 'message-body' });
     if (!mine && !direct && !grouped) body.append(element('button', { class: `message-author color-${parseInt(item.sender.id.slice(0, 2), 16) % 6 || 0}`, text: item.sender.name, onclick: () => showContact(item.sender) }));
-    if (item.message.type === 'text') body.append(messageText(item, allById));
+    const requestCard = item.message.type === 'text' ? ChatRequests.requestCard(item.message.text) : null; // iOS 58/60: never the raw link
+    if (requestCard) { article.classList.remove('contact-message'); body.append(requestCard); }
+    else if (item.message.type === 'text') body.append(messageText(item, allById));
     else body.append(paymentCard(item, mine));
     const footer = element('span', { class: 'message-footer' }, element('time', { text: time(item.created_ms), datetime: new Date(item.created_ms).toISOString() }));
     if (mine) {

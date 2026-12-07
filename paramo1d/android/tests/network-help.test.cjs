@@ -12,7 +12,7 @@ const { bridge, server } = require('./ui.test.cjs');
     await bridge(page);
     await page.goto(`http://127.0.0.1:${server.address().port}`);
     await page.waitForFunction(() => window.testState && state?.profile);
-    await page.evaluate(() => { window.testState.nearby = { enabled: false, peers: [] }; });
+    await page.evaluate(() => { window.testState.nearby = { enabled: false, peers: [] }; window.testState.my_vpn = { saved: true, summary: { server: 'vpn.example.net' } }; });
     const publish = async id => page.evaluate(id => {
       window.testState.network_help = { recommend_vpn: true, issue: 'wallet', id };
       window.paramo1dUpdate(JSON.parse(JSON.stringify(window.testState)));
@@ -37,7 +37,7 @@ const { bridge, server } = require('./ui.test.cjs');
     await page.locator('#close-modal').click();
     await page.getByRole('heading', { name: 'Having trouble connecting?' }).waitFor();
     assert.equal(await page.evaluate(() => state.paranoid_mode), true, 'Paranoid wallets retain the same connection help');
-    await page.getByRole('button', { name: 'Turn on App VPN', exact: true }).click();
+    await page.getByRole('button', { name: 'Use my VPN', exact: true }).click();
     await page.waitForFunction(() => document.getElementById('vpn-switch').dataset.status === 'connected');
     assert.equal(await page.locator('#modal').evaluate(node => node.open), false);
     await publish('wallet:3000');
