@@ -132,7 +132,7 @@ public final class MainActivity extends Activity {
             if (!visible || appLock == null) return;
             // iOS 227: a payment being reviewed or sent counts as activity, so the app doesn't auto-lock mid-payment.
             if (paymentFlow || !sendingPayments.isEmpty()) AppLock.used();
-            if (!appLock.authenticating() && (lockScreen == null || lockScreen.getVisibility() != android.view.View.VISIBLE) && appLock.needsUnlock()) { appLock.lock(); pauseNode(); showLockScreen(); }
+            if (!appLock.authenticating() && (lockScreen == null || lockScreen.getVisibility() != android.view.View.VISIBLE) && appLock.needsUnlock()) { appLock.lock(); pauseNode(); showLockScreen(); forgetSealedWallet(); }
             nodeTimer.postDelayed(this, 5000);
         }
     };
@@ -141,6 +141,7 @@ public final class MainActivity extends Activity {
             try { chatWorker.execute(MainActivity::stopOverdueChainStep); } catch (RuntimeException ignored) {}
             try { chatWorker.execute(MainActivity::indexPendingHeights); } catch (RuntimeException ignored) {}
             try { chatWorker.execute(MainActivity::settleExpiredPayments); } catch (RuntimeException ignored) {}
+            try { chatWorker.execute(MainActivity.this::meshHelperTick); } catch (RuntimeException ignored) {}
             if (!nodeAllowed()) { pauseNode(); return; }
             try { chatWorker.execute(() -> { try {
                 if (data==null || offline() || !data.has("seed_hex") && !watchMode() || data.getJSONObject("chain").optBoolean("running") || pendingChain!=null || paymentFlow && !verifiedBlockOld() || giftChecking || System.currentTimeMillis()<nextNodeAttempt || !nodeAllowed() || !data.optBoolean("paranoid_mode") && data.getJSONObject("settings").optString("rpc").isEmpty()) return;
@@ -226,6 +227,9 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onResume() {
         super.onResume(); visible = true; pauseAfterChain = false;
+        nodeTimer.removeCallbacks(forgetWhenAway);
+        if (store != null && (store.sealed() || store.vaultOpen()) && (awayExpired() || appLock != null && appLock.needsUnlock())) forgetSealedWallet();
+        awayStartedMs = 0;
         reloadRoom(false);
         watchReach(); scheduleReach(1000);
         nodeTimer.removeCallbacks(lockWatch); nodeTimer.postDelayed(lockWatch, 5000);
@@ -238,6 +242,8 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onPause() {
         visible = false;
+        awayStartedMs = android.os.SystemClock.elapsedRealtime();
+        if (store != null && (store.sealed() || store.vaultOpen())) { nodeTimer.removeCallbacks(forgetWhenAway); nodeTimer.postDelayed(forgetWhenAway, Math.max(1000L, AppLock.awaySeconds(this) * 1000L + 500L)); }
         pauseNode();
         nodeTimer.removeCallbacks(miningTick);
         // Mining alerts while closed: only with an alert on, a computer paired, and neither offline mode nor App VPN.
@@ -265,46 +271,176 @@ public final class MainActivity extends Activity {
         appLock.authenticate(this::openInterface, this::showLockScreen);
     }
     // iOS 68 key passphrase: a sealed wallet opens only after its passphrase, before the interface loads.
-    private android.app.AlertDialog passphraseGate;
+    /** iOS 68: with a key passphrase, the wallet record and its derived key leave memory when the wallet locks, so the
+     *  passphrase is asked again on the next unlock. Waits (up to 10 minutes) while a wallet step or payment is in
+     *  progress. Background messages and checks wait until the wallet is opened again. */
+    private static volatile boolean sealClosing;
+    private static volatile int sealOpenings;
+    private static void forgetSealedWallet() {
+        if (store == null || !(store.sealed() || store.vaultOpen())) return;
+        // Build 170 (owner decision A): with the vault in use, the record key leaves memory too, as on iOS.
+        sealClosing = store.sealed(); forgetSealedWallet(0, sealOpenings);
+    }
+    private static void forgetSealedWallet(int attempt, int opening) {
+        Runnable retry = () -> forgetSealedWallet(attempt + 1, opening);
+        try { chatWorker.execute(() -> {
+            try {
+                if (opening != sealOpenings) return; // opened again with the passphrase meanwhile
+                if (store == null || !(store.sealed() || store.vaultOpen())) { sealClosing = false; return; }
+                if (data == null) { store.forgetKey(); store.lockVault(); sealClosing = false; return; }
+                boolean busy = data.getJSONObject("chain").optBoolean("running") || pendingChain != null || pendingRefresh != null || !sendingPayments.isEmpty() || paymentFlow;
+                if (busy && attempt < 120) { deliveryTimer.postDelayed(retry, 5000); return; }
+                try { store.save(data); } catch (Exception ignored) { }
+                store.forgetKey(); store.lockVault(); data = null; publicChatEnabled = false; sealClosing = false;
+                android.util.Log.i("Paramo1dWallet", "The wallet closed while locked");
+            } catch (Exception ignored) { }
+        }); } catch (RuntimeException busy) { deliveryTimer.postDelayed(retry, 5000); }
+    }
+    /** True when the app has been away for the auto-lock period (the wallet closes then even without an app lock). */
+    private boolean awayExpired() { return awayStartedMs > 0 && android.os.SystemClock.elapsedRealtime() - awayStartedMs >= AppLock.awaySeconds(this) * 1000L; }
+    private long awayStartedMs;
+    private final Runnable forgetWhenAway = () -> { if (!visible) forgetSealedWallet(); };
+    // ---- Build 170 vault unlock (see SecureStore and the design notes) ----
+    private static boolean recentlyAuthenticated() { return android.os.SystemClock.elapsedRealtime() - AppLock.authenticatedAt < 25_000L; }
+    private boolean vaultOpening;
+    /** The vault is closed: open it with the fingerprint or screen lock just used, or ask for one (the app code screen offers both). */
+    private void openVault() {
+        if (vaultOpening) return;
+        if (!recentlyAuthenticated() || !store.deviceWrapped()) {
+            appLock.lock(); showLockScreen();
+            if (!AppCode.isSet(this)) root.postOnAnimation(this::maybeUnlock);
+            return;
+        }
+        vaultOpening = true;
+        try { chatWorker.execute(() -> {
+            String problem = null;
+            try { store.openWithDevice(application); sealOpenings++; }
+            catch (Exception failed) { problem = failed instanceof android.security.keystore.KeyPermanentlyInvalidatedException || failed.getCause() instanceof android.security.keystore.KeyPermanentlyInvalidatedException
+                ? "This phone's screen lock changed, so it can't open the wallet any more. Use your app code." : "Use your app code to unlock the wallet."; }
+            final String failed = problem;
+            runOnUiThread(() -> {
+                vaultOpening = false;
+                if (failed == null) { openInterface(); return; }
+                AppLock.authenticatedAt = 0; appLock.lock(); showLockScreen();
+                android.widget.Toast.makeText(this, failed, android.widget.Toast.LENGTH_LONG).show();
+            });
+        }); } catch (RuntimeException busy) { vaultOpening = false; }
+    }
+    /** First unlock on 170 by fingerprint or screen lock: the 169 record moves into the vault (read back and compared first). */
+    private void moveIntoVault() {
+        try { chatWorker.execute(() -> {
+            try { store.openWithDevice(application); if (store.vaultOpen()) android.util.Log.i("Paramo1dWallet", "Wallet moved into the vault"); }
+            catch (Exception failed) { android.util.Log.w("Paramo1dWallet", "Vault move not done: " + failed.getClass().getSimpleName()); }
+        }); } catch (RuntimeException busy) { }
+    }
+    /** After the app code was checked: opens the vault with it (or moves a 169 record in), and adds its key if missing. */
+    private String openVaultWithCode(String code) {
+        try { store.openWithCode(application, code); if (store.vaultOpen()) sealOpenings++; return null; }
+        catch (Exception failed) { return failed.getMessage() == null ? "The wallet couldn't be opened." : failed.getMessage(); }
+    }
+    private static boolean deviceWrapAsked;
+    /** Once per run: after an app-code unlock, the fingerprint or screen lock is added as the second way in (like iOS's two copies). */
+    private void offerDeviceWrap() {
+        if (deviceWrapAsked || store == null || !store.vaultOpen() || store.deviceWrapped() || !AppLock.available(this)) return;
+        deviceWrapAsked = true;
+        appLock.confirm("Add your screen lock as a second way to open this wallet", () -> { final SecureStore s = store; try { chatWorker.execute(() -> s.addDeviceWrap(application)); } catch (RuntimeException busy) { } openInterface(); }, this::openInterface);
+    }
+    /** The key passphrase screen (iOS 68), styled like the lock screen: the wallet opens only after its passphrase. */
+    private android.view.View passphraseScreen;
     private void showPassphraseGate() {
-        if (isFinishing() || passphraseGate != null && passphraseGate.isShowing()) return;
+        if (isFinishing() || root == null) return;
+        if (passphraseScreen != null && passphraseScreen.getVisibility() == android.view.View.VISIBLE) return;
         if (launchScreen != null) launchScreen.setVisibility(android.view.View.GONE);
         if (web != null) web.setVisibility(android.view.View.INVISIBLE);
+        if (lockScreen != null) lockScreen.setVisibility(android.view.View.GONE);
         getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
-        int pad = (int) (20 * getResources().getDisplayMetrics().density);
-        android.widget.LinearLayout box = new android.widget.LinearLayout(this); box.setOrientation(android.widget.LinearLayout.VERTICAL); box.setPadding(pad, pad / 2, pad, 0);
-        android.widget.TextView note = new android.widget.TextView(this);
-        note.setText("This wallet's key is sealed with a key passphrase. Enter it to open the wallet.");
+        if (passphraseScreen != null) root.removeView(passphraseScreen);
+        float dp = getResources().getDisplayMetrics().density; int padding = (int) (28 * dp);
+        String theme = getSharedPreferences("interface", MODE_PRIVATE).getString("theme", "system");
+        boolean terminal = theme.equals("terminal"), orange = getSharedPreferences("interface", MODE_PRIVATE).getBoolean("orange", false);
+        boolean dark = terminal || theme.equals("dark") || theme.equals("system") && (getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+        int ink = dark ? Color.rgb(238,246,239) : Color.rgb(7,18,13), muted = Color.argb(190, Color.red(ink), Color.green(ink), Color.blue(ink));
+        android.widget.LinearLayout panel = new android.widget.LinearLayout(this); panel.setOrientation(android.widget.LinearLayout.VERTICAL); panel.setGravity(android.view.Gravity.CENTER);
+        panel.setPadding(padding, padding, padding, padding); panel.setBackgroundColor(dark ? Color.rgb(7,12,10) : Color.rgb(246,246,238));
+        android.widget.ImageView logo = new android.widget.ImageView(this); logo.setImageResource(dark ? R.drawable.parano1d_logo_dark : R.drawable.parano1d_logo_light); logo.setImportantForAccessibility(android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        panel.addView(logo, new android.widget.LinearLayout.LayoutParams((int) (164 * dp), (int) (110 * dp)));
+        android.widget.TextView title = new android.widget.TextView(this); title.setText("Key passphrase."); title.setTextSize(30); title.setTextColor(ink); title.setGravity(android.view.Gravity.CENTER); title.setTypeface(android.graphics.Typeface.SERIF);
+        panel.addView(title, new android.widget.LinearLayout.LayoutParams(-1, -2));
+        android.widget.TextView line = new android.widget.TextView(this); line.setText("This wallet's key is sealed with a key passphrase. Enter it to open the wallet."); line.setTextSize(15); line.setTextColor(muted); line.setGravity(android.view.Gravity.CENTER); line.setLineSpacing(0, 1.2f);
+        android.widget.LinearLayout.LayoutParams lineLayout = new android.widget.LinearLayout.LayoutParams(-1, -2); lineLayout.bottomMargin = (int) (18 * dp); panel.addView(line, lineLayout);
         android.widget.EditText field = new android.widget.EditText(this);
         field.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        field.setHint("Key passphrase"); field.setImportantForAutofill(android.view.View.IMPORTANT_FOR_AUTOFILL_NO);
-        box.addView(note); box.addView(field);
-        android.app.AlertDialog gate = new android.app.AlertDialog.Builder(this).setTitle("Key passphrase").setView(box).setCancelable(false)
-            .setPositiveButton("Unlock", null).setNeutralButton("Forgot it?", null).create();
-        gate.setOnShowListener(shown -> {
-            android.widget.Button unlock = gate.getButton(android.app.AlertDialog.BUTTON_POSITIVE);
-            unlock.setOnClickListener(v -> {
-                String phrase = field.getText().toString();
-                if (phrase.isEmpty()) return;
-                unlock.setEnabled(false); note.setText("Checking… this takes a moment.");
-                chatWorker.execute(() -> {
-                    String problem = null;
-                    try { JSONObject opened = store.openSeal(phrase); if (data == null) { data = opened; initializeFields(); } } catch (Exception wrong) { problem = wrong.getMessage(); }
-                    final String failed = problem;
-                    runOnUiThread(() -> {
-                        unlock.setEnabled(true);
-                        if (failed == null) { field.setText(""); gate.dismiss(); passphraseGate = null; openInterface(); }
-                        else { note.setText(failed == null || failed.isEmpty() ? "Wrong key passphrase." : failed); field.selectAll(); }
-                    });
+        field.setGravity(android.view.Gravity.CENTER); field.setTextSize(18); field.setTextColor(ink); field.setHint("Key passphrase"); field.setHintTextColor(Color.argb(90, Color.red(ink), Color.green(ink), Color.blue(ink)));
+        field.setContentDescription("Key passphrase"); field.setImportantForAutofill(android.view.View.IMPORTANT_FOR_AUTOFILL_NO); field.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(1024)});
+        panel.addView(field, new android.widget.LinearLayout.LayoutParams(-1, -2));
+        android.widget.TextView error = new android.widget.TextView(this); error.setTextColor(Color.rgb(255,155,54)); error.setTextSize(14); error.setGravity(android.view.Gravity.CENTER); error.setVisibility(android.view.View.GONE);
+        panel.addView(error, new android.widget.LinearLayout.LayoutParams(-1, -2));
+        android.widget.Button unlock = new android.widget.Button(this); unlock.setText("Open wallet"); unlock.setAllCaps(false); unlock.setTextColor(Color.rgb(7,18,13));
+        android.graphics.drawable.GradientDrawable shape = new android.graphics.drawable.GradientDrawable(); shape.setColor(Color.rgb(0,255,128)); shape.setCornerRadius(12 * dp);
+        unlock.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x2807120d), shape, null)); unlock.setMinHeight((int) (48 * dp));
+        android.widget.LinearLayout.LayoutParams unlockLayout = new android.widget.LinearLayout.LayoutParams(-1, -2); unlockLayout.topMargin = (int) (16 * dp); panel.addView(unlock, unlockLayout);
+        Runnable submit = () -> {
+            String phrase = field.getText().toString();
+            if (phrase.isEmpty() || !unlock.isEnabled()) return;
+            unlock.setEnabled(false); unlock.setText("Checking… this takes a moment"); error.setVisibility(android.view.View.GONE);
+            try { chatWorker.execute(() -> {
+                String problem = null;
+                try {
+                    // Still open in memory (closing waited for a payment): the passphrase is checked all the same.
+                    if (store.sealed()) store.verifyPassphrase(phrase);
+                    else { JSONObject opened = store.openSeal(phrase); if (data == null) { data = opened; initializeFields(); } }
+                    sealOpenings++; sealClosing = false;
+                } catch (Exception wrong) { problem = wrong.getMessage() == null || wrong.getMessage().isEmpty() ? "Wrong key passphrase." : wrong.getMessage(); }
+                final String failed = problem;
+                runOnUiThread(() -> {
+                    unlock.setEnabled(true); unlock.setText("Open wallet");
+                    if (failed == null) { field.setText(""); closePassphraseScreen(); openInterface(); return; }
+                    field.selectAll(); error.setText(failed); error.setVisibility(android.view.View.VISIBLE); error.announceForAccessibility(failed);
                 });
-            });
-            gate.getButton(android.app.AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> note.setText(
-                "A key passphrase can't be recovered. Restore the wallet from its paper backup: in Android Settings, Apps, this app, Storage, clear its storage, then restore the master key while offline."));
-        });
-        passphraseGate = gate; gate.show();
+            }); } catch (RuntimeException busy) { unlock.setEnabled(true); unlock.setText("Open wallet"); }
+        };
+        unlock.setOnClickListener(v -> submit.run());
+        field.setOnEditorActionListener((v, action, event) -> { submit.run(); return true; });
+        android.widget.Button forgot = new android.widget.Button(this, null, android.R.attr.borderlessButtonStyle); forgot.setText("Forgot key passphrase?"); forgot.setAllCaps(false); forgot.setTextSize(13); forgot.setTextColor(muted);
+        forgot.setOnClickListener(v -> { field.setText(""); forgotPassphrase(error); });
+        panel.addView(forgot, new android.widget.LinearLayout.LayoutParams(-1, -2));
+        android.widget.TextView note = new android.widget.TextView(this);
+        note.setText("No one can recover or reset a key passphrase. Until the wallet is opened, messages and balance checks wait.");
+        note.setTextSize(13); note.setTextColor(muted); note.setGravity(android.view.Gravity.CENTER); note.setLineSpacing(0, 1.2f);
+        android.widget.LinearLayout.LayoutParams noteLayout = new android.widget.LinearLayout.LayoutParams(-1, -2); noteLayout.topMargin = (int) (16 * dp); panel.addView(note, noteLayout);
+        android.widget.ScrollView scroll = new android.widget.ScrollView(this); scroll.setFillViewport(true); scroll.addView(panel, new android.widget.ScrollView.LayoutParams(-1, -2));
+        passphraseScreen = terminal ? TerminalLook.wrapLock(this, scroll, orange) : scroll;
+        root.addView(passphraseScreen, new android.widget.FrameLayout.LayoutParams(-1, -1));
+        field.requestFocus();
+    }
+    private void closePassphraseScreen() { if (passphraseScreen != null) { passphraseScreen.setVisibility(android.view.View.GONE); root.removeView(passphraseScreen); passphraseScreen = null; } }
+    /** iOS 68 "Forgot the key passphrase": after fresh device authentication, only this phone's sealed record is removed,
+     *  never while a payment may be unsettled. The same wallet must then be restored from its recovery key. */
+    private void forgotPassphrase(android.widget.TextView error) {
+        Runnable show = () -> { error.setVisibility(android.view.View.VISIBLE); error.announceForAccessibility(error.getText()); };
+        if (store.unsettledPayment(System.currentTimeMillis())) { error.setText("A payment from this wallet may not have settled yet. Try again after it has confirmed or expired (about 2 hours after it was made)."); show.run(); return; }
+        if (!AppLock.available(this)) { error.setText("Set a phone screen lock first: removing the sealed wallet needs it. Your funds are safe on the blockchain."); show.run(); return; }
+        String address = store.sealedAddress();
+        String shown = address.length() > 16 ? address.substring(0, 10) + "…" + address.substring(address.length() - 6) : address;
+        new android.app.AlertDialog.Builder(this).setTitle("Remove this phone's sealed wallet?")
+            .setMessage("This removes the sealed wallet record from this phone: its keys, accounts, contacts, chat history and settings. Funds stay on the blockchain.\n\nThen restore the same wallet" + (shown.isEmpty() ? "" : " (" + shown + ")") + " with its recovery key. A different wallet can't be restored here until that one is.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Remove", (dialog, which) -> appLock.confirm("Remove this phone's sealed wallet", () -> chatWorker.execute(() -> {
+                String problem = null;
+                try {
+                    if (store.unsettledPayment(System.currentTimeMillis())) throw new Exception("A payment from this wallet may not have settled yet.");
+                    synchronized (MainActivity.class) { store.forgetSealed(); data = new JSONObject(); initializeFields(); sealOpenings++; sealClosing = false; }
+                } catch (Exception failed) { problem = failed.getMessage(); }
+                final String failed = problem;
+                runOnUiThread(() -> { if (failed != null) { error.setText(failed); show.run(); return; } closePassphraseScreen(); appLock.opened(); openInterface(); });
+            }), () -> { })).show();
     }
     private void openInterface() {
-        if (data == null && store != null && store.locked()) { showPassphraseGate(); return; }
+        // Build 170 vault: the record opens only through a fingerprint, the screen lock or the app code (owner decision A).
+        if (store != null && store.vaultLocked()) { openVault(); return; }
+        if (store != null && !store.vaultInUse() && store.vaultEligible() && recentlyAuthenticated()) moveIntoVault();
+        if (store != null && store.vaultOpen() && recentlyAuthenticated()) { final SecureStore s = store; try { chatWorker.execute(() -> s.addDeviceWrap(application)); } catch (RuntimeException busy) { } }
+        if (store != null && (sealClosing || data == null && store.locked())) { showPassphraseGate(); return; }
         // The code field's keyboard must not stay open over the wallet after unlocking.
         if (lockCodeField != null) { android.view.inputmethod.InputMethodManager keyboard = getSystemService(android.view.inputmethod.InputMethodManager.class); if (keyboard != null) keyboard.hideSoftInputFromWindow(lockCodeField.getWindowToken(), 0); lockCodeField.clearFocus(); }
         appLock.opened();
@@ -348,6 +484,7 @@ public final class MainActivity extends Activity {
     private static volatile boolean pauseAfterChain;
     private void pauseNode() {
         nodeTimer.removeCallbacks(nodeTick); walletScreenAwake(false);
+        if (meshRefresh != null) meshRefresh.help(false); // helping stops whenever the app is paused or locked
         if (activeChainOperation != null && !activeChainOperation.isEmpty()) pauseAfterChain = true; else nodeControl(false);
         if(BuildConfig.DEBUG) android.util.Log.d("Paramo1dNode","Paused");
     }
@@ -355,6 +492,7 @@ public final class MainActivity extends Activity {
         closeApprovalSheet();
         if (root == null) return;
         if (web != null && pageReady) web.evaluateJavascript("window.parano1dLocked?.()", null); // the page drops gift card links and codes
+        if (meshRefresh != null) meshRefresh.stopRequest(); // nothing is offered over Bluetooth while locked
         if (launchScreen != null) launchScreen.setVisibility(android.view.View.GONE);
         web.setVisibility(android.view.View.INVISIBLE);
         getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
@@ -422,10 +560,11 @@ public final class MainActivity extends Activity {
             new Thread(() -> {
                 String problem = null;
                 try { AppCode.verify(this, entered, this::eraseLocalWalletKey); } catch (Exception wrong) { problem = wrong.getMessage(); }
+                if (problem == null && store != null) problem = openVaultWithCode(entered);
                 final String shown = problem;
                 runOnUiThread(() -> {
                     unlock.setEnabled(true); unlock.setText("Unlock wallet");
-                    if (shown == null) { appLock.opened(); openInterface(); return; }
+                    if (shown == null) { appLock.opened(); openInterface(); offerDeviceWrap(); return; }
                     error.setText(shown); error.setVisibility(android.view.View.VISIBLE); error.announceForAccessibility(shown);
                     if (!new File(getFilesDir(), "identity.pmc").isFile() || data != null && !data.has("seed_hex")) { appLock.opened(); openInterface(); }
                 });
@@ -446,7 +585,10 @@ public final class MainActivity extends Activity {
         forgot.setOnClickListener(v -> {
             code.setText("");
             if (!AppLock.available(this)) { error.setText("Set a phone screen lock first, then reset the app code with it. Or restore with your master key."); error.setVisibility(android.view.View.VISIBLE); return; }
-            appLock.confirm("Reset app code", () -> { AppCode.reset(this); lockScreenCode = "x"; openInterface(); publishViewSoon(); }, () -> { });
+            // Build 170: the vault opens without the app code only through the screen-lock key. Without that key, only
+            // removing this phone's copy and restoring from paper is left (Forgot, as for the key passphrase).
+            if (store != null && store.vaultInUse() && !store.deviceWrapped()) { forgotPassphrase(error); return; }
+            appLock.confirm("Reset app code", () -> { AppCode.reset(this); try { if (store != null) store.dropCodeWrap(); } catch (Exception kept) { } lockScreenCode = "x"; openInterface(); publishViewSoon(); }, () -> { });
         });
         panel.addView(forgot, new android.widget.LinearLayout.LayoutParams(-1, -2));
         android.widget.TextView note = new android.widget.TextView(this); note.setText("Your app code unlocks the wallet on this phone. It can't recover a lost wallet, so keep your recovery key safe.");
@@ -468,7 +610,7 @@ public final class MainActivity extends Activity {
             boolean loadedHere = data == null;
             JSONObject target;
             // A sealed record can't be opened without its passphrase: it is removed whole.
-            try { target = loadedHere ? store.read() : data; } catch (SecureStore.NeedsPassphrase sealed) { store.eraseSealed(); target = new JSONObject(); }
+            try { target = loadedHere ? store.read() : data; } catch (SecureStore.NeedsPassphrase | SecureStore.NeedsUnlock sealed) { store.eraseSealed(); target = new JSONObject(); }
             for (String key : new String[]{"seed_hex", "wallets", "selected_root", "default_root", "pending_review", "pending_asset_review", "invite", "profile", "wallet_name", "gift_cards", "alert_details"}) target.remove(key);
             if (loadedHere) { data = target; initializeFields(); }
             data.put("chain", new JSONObject()).put("key_erased_ms", System.currentTimeMillis());
@@ -732,7 +874,39 @@ public final class MainActivity extends Activity {
             getSystemService(android.net.ConnectivityManager.class).registerDefaultNetworkCallback(reachWatch);
         } catch (Exception unavailable) { reachWatch = null; }
     }
+    /** Every fresh approval; with "Ask before every approval" (iOS 69) the key passphrase is asked after it too. */
     private void confirmUser(String title) throws Exception {
+        confirmUserOnly(title);
+        if (passphraseEveryApproval() && !title.startsWith("Set a key passphrase")) confirmPassphrase(title);
+    }
+    static boolean passphraseEveryApproval() {
+        return store != null && store.sealed() && !coldSignerMode() && data != null && data.optJSONObject("prefs") != null && data.optJSONObject("prefs").optBoolean("passphrase_every_approval");
+    }
+    /** iOS 69: the passphrase, typed into a password field, is checked against the sealed record before the action runs. */
+    private void confirmPassphrase(String title) throws Exception {
+        for (int attempt = 0; attempt < 3; attempt++) {
+            final java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
+            final String[] typed = { null };
+            final String problem = attempt == 0 ? null : "Wrong key passphrase. Try again.";
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) { done.countDown(); return; }
+                int pad = (int) (20 * getResources().getDisplayMetrics().density);
+                android.widget.LinearLayout box = new android.widget.LinearLayout(this); box.setOrientation(android.widget.LinearLayout.VERTICAL); box.setPadding(pad, pad / 2, pad, 0);
+                android.widget.TextView note = new android.widget.TextView(this); note.setText(problem != null ? problem : "You asked for your key passphrase before every approval.");
+                android.widget.EditText field = new android.widget.EditText(this);
+                field.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+                field.setHint("Key passphrase"); field.setImportantForAutofill(android.view.View.IMPORTANT_FOR_AUTOFILL_NO);
+                box.addView(note); box.addView(field);
+                new android.app.AlertDialog.Builder(this).setTitle(title).setView(box).setCancelable(false)
+                    .setPositiveButton("Confirm", (d, w) -> { typed[0] = field.getText().toString(); field.setText(""); done.countDown(); })
+                    .setNegativeButton("Cancel", (d, w) -> done.countDown()).show();
+            });
+            if (!done.await(3, TimeUnit.MINUTES) || typed[0] == null || typed[0].isEmpty()) throw new Exception("Not confirmed. Nothing was changed.");
+            try { store.verifyPassphrase(typed[0]); return; } catch (Exception wrong) { /* ask again */ }
+        }
+        throw new Exception("Wrong key passphrase. Nothing was changed.");
+    }
+    private void confirmUserOnly(String title) throws Exception {
         // iOS 208: every in-app approval uses the app's own sheet (the lock screen's code field, plus the fingerprint
         // when it's on). The phone's own screen-lock credential is used only when no app code is set.
         if (AppCode.isSet(this)) { confirmWithCode(title); return; }
@@ -830,6 +1004,7 @@ public final class MainActivity extends Activity {
                 new Thread(() -> {
                     String problem = null;
                     try { AppCode.verify(this, entered, this::eraseLocalWalletKey); } catch (Exception wrong) { problem = wrong.getMessage(); }
+                    if (problem == null && store != null && store.vaultOpen() && !store.codeWrapped()) openVaultWithCode(entered);
                     final String shown = problem;
                     runOnUiThread(() -> {
                         confirm.setEnabled(true); confirm.setText("Confirm");
@@ -895,7 +1070,8 @@ public final class MainActivity extends Activity {
             try { chatWorker.execute(() -> {
                 try {
                     if (appLock.needsUnlock()) { runOnUiThread(MainActivity.this::showLockScreen); throw new Exception("Unlock Parano1d to continue."); }
-                    if (data == null) { try { data = store.read(); } catch (SecureStore.NeedsPassphrase sealed) { runOnUiThread(MainActivity.this::showPassphraseGate); throw new Exception("Enter your key passphrase to open this wallet."); } initializeFields(); }
+                    if (data == null) { try { data = store.read(); } catch (SecureStore.NeedsPassphrase sealed) { runOnUiThread(MainActivity.this::showPassphraseGate); throw new Exception("Enter your key passphrase to open this wallet."); }
+                        catch (SecureStore.NeedsUnlock closed) { runOnUiThread(MainActivity.this::openInterface); throw new Exception("Unlock Parano1d to continue."); } initializeFields(); }
                     JSONObject request = new JSONObject(encoded); String op = request.getString("op");
                     if (op.startsWith("cold_")) { coldOp(id, op, request); return; }
                     // iOS 55/251 (owner, 4 Dec: Android should too): a NOID payment can be approved in Offline mode. It is planned
@@ -966,7 +1142,7 @@ public final class MainActivity extends Activity {
                     }
                     if (op.equals("explorer_balance")) {
                         // Display-only estimate (iOS 188 item 52) and "Watch an address". Off in Parano1d mode and with App VPN.
-                        final boolean blocked = data.optBoolean("paranoid_mode") || routeOn();
+                        final boolean blocked = data.optBoolean("paranoid_mode") || routeOn() || !privacyAllows("server_lookups");
                         final String target = data.optJSONObject("profile") == null && !watchMode() ? request.optString("address") : ownerAddress();
                         try { assetWorker.execute(() -> { try { reply(id, success(explorerBalance(target, blocked))); } catch (Exception failed) { reply(id, failure(failed)); } }); }
                         catch (java.util.concurrent.RejectedExecutionException busy) { reply(id, failure(new Exception("Busy. Try again in a moment."))); }
@@ -977,6 +1153,8 @@ public final class MainActivity extends Activity {
                         // phone's own receipt check (charge_check) against its accepted verified chain.
                         if (data.optBoolean("paranoid_mode") || routeOn())
                             throw new Exception("Get paid looks for the payment through the public explorer, which is off in Parano1d mode and while App VPN is on.");
+                        if (!privacyAllows("server_lookups"))
+                            throw new Exception("Get paid looks for the payment through the public explorer. Turn on address lookups in Privacy level to use it.");
                         final String owner = ownerAddress();
                         final JSONObject settings = new JSONObject(data.getJSONObject("settings").toString());
                         final long verifiedHeight = data.getJSONObject("chain").optLong("height", 0);
@@ -1110,6 +1288,10 @@ public final class MainActivity extends Activity {
                         return;
                     }
                     if (AssetIndex.OPS.contains(op)) {
+                        // Privacy level (iOS 68): token and NFT details and pictures come from tradedata.parano1d.org.
+                        if ((op.equals("asset_media") || op.equals("asset_image") || op.equals("asset_save") || op.equals("asset_wallpaper") || op.equals("asset_share"))
+                            && (!privacyAllows("server_lookups") || !privacyAllows("external_media")))
+                            throw new Exception(data.optBoolean("paranoid_mode") ? "Token and NFT pictures are off in Parano1d mode." : "Token and NFT pictures are off in your privacy level. Turn on pictures in Privacy level to see them.");
                         final String owner = ownerAddress();
                         final boolean tunnel = routeOn();
                         if (op.equals("usd_quote")) request.put("paranoid_mode", data.optBoolean("paranoid_mode"));
@@ -1164,6 +1346,7 @@ public final class MainActivity extends Activity {
         if (!data.has("background_delivery")) data.put("background_delivery",true);
         if (!data.has("paranoid_mode")) data.put("paranoid_mode",false);
         if (!data.has("public_chat")) data.put("public_chat", true); // one-time: chat was switched off by Paranoid mode before
+        migratePrivacy();
         publicChatEnabled = publicRoomOn();
         nativeResult(new JSONObject().put("op","wallet_mode").put("enabled",data.optBoolean("paranoid_mode")));
         logWalletMetrics("Saved P2P check");
@@ -1176,6 +1359,54 @@ public final class MainActivity extends Activity {
         if (!data.has("next_address")) data.put("next_address", 1);
         // Audit fixes: chat version 2 (accepted senders, 8-day tombstones). Keeps all history.
         if (ChatInbox.migrate(data, System.currentTimeMillis())) store.save(data);
+    }
+    // ---- Privacy levels (iOS 68 / 264): Private (new installs), Fast (opt-in) and Parano1d (strictest, switches locked) ----
+    static final String[] PRIVACY_SWITCHES = {"wallet_via_nodes", "server_lookups", "live_prices", "external_media"};
+    /** Private: wallet data from blockchain peers only, no address or asset lookups, no pictures, live USD estimates on
+     *  (they never include an address). Fast: everything on. */
+    static JSONObject privacyPreset(String level) throws Exception {
+        boolean fast = "fast".equals(level);
+        return new JSONObject().put("wallet_via_nodes", fast).put("server_lookups", fast).put("live_prices", true).put("external_media", fast);
+    }
+    /** Existing installs keep what they had (Parano1d stays Parano1d; everyone else becomes Fast with their current
+     *  switches). A phone with no wallet yet is a new install and starts in Private. */
+    private static void migratePrivacy() throws Exception {
+        JSONObject prefs = data.optJSONObject("prefs"); if (prefs == null) { prefs = new JSONObject().put("live_prices", true); data.put("prefs", prefs); }
+        if (!prefs.has("privacy_level")) {
+            if (data.has("seed_hex") || data.has("watch_address")) {
+                prefs.put("privacy_level", "fast");
+                for (String key : PRIVACY_SWITCHES) prefs.put(key, prefs.optBoolean(key, true));
+                if (store != null) store.save(data);
+            } else {
+                JSONObject preset = privacyPreset("private"); prefs.put("privacy_level", "private");
+                for (String key : PRIVACY_SWITCHES) prefs.put(key, preset.getBoolean(key));
+            }
+        }
+        savePrivacyFlags();
+    }
+    /** One switch as it applies now. Parano1d mode turns the server ones off; a missing switch keeps the old behaviour. */
+    static boolean privacyAllows(String key) {
+        JSONObject loaded = data;
+        if (loaded == null) return application == null || application.getSharedPreferences("privacy", MODE_PRIVATE).getBoolean(key, true);
+        if (loaded.optBoolean("paranoid_mode") && !"live_prices".equals(key)) return false;
+        JSONObject prefs = loaded.optJSONObject("prefs");
+        return prefs == null || prefs.optBoolean(key, true);
+    }
+    /** The background node job runs without the wallet loaded: it reads the wallet route from here. */
+    private static void savePrivacyFlags() {
+        try { application.getSharedPreferences("privacy", MODE_PRIVATE).edit().putBoolean("wallet_via_nodes", privacyAllows("wallet_via_nodes")).apply(); } catch (Exception ignored) { }
+    }
+    static JSONObject privacyView() throws Exception {
+        boolean paranoid = data.optBoolean("paranoid_mode");
+        JSONObject prefs = data.optJSONObject("prefs") == null ? new JSONObject() : data.getJSONObject("prefs");
+        String level = paranoid ? "parano1d" : prefs.optString("privacy_level", "fast");
+        JSONObject preset = privacyPreset(paranoid ? "fast" : level), switches = new JSONObject(), effective = new JSONObject();
+        boolean custom = false;
+        for (String key : PRIVACY_SWITCHES) {
+            boolean on = prefs.optBoolean(key, true); switches.put(key, on); effective.put(key, privacyAllows(key));
+            if (!paranoid && on != preset.getBoolean(key)) custom = true;
+        }
+        return new JSONObject().put("level", level).put("saved_level", prefs.optString("privacy_level", "fast")).put("custom", custom).put("locked", paranoid).put("switches", switches).put("effective", effective);
     }
     private static void ensureDefaultDelivery() {
         if (data==null || !data.has("seed_hex") || !(data.optBoolean("background_delivery",true) || data.optBoolean("protected_route")) || DeliveryService.isRunning()) return;
@@ -1221,6 +1452,10 @@ public final class MainActivity extends Activity {
         result.put("offline", offline()).put("alerts", WalletAlerts.state(application)).put("auto_lock_seconds", AppLock.awaySeconds(application));
         result.put("nearby", NearbyService.snapshot());
         result.put("cold", coldView());
+        result.put("mesh", meshState).put("mesh_help", data.optBoolean("mesh_help"));
+        result.put("privacy", privacyView());
+        result.put("key_passphrase", store != null && store.sealed());
+        result.put("vault", new JSONObject().put("in_use", store != null && store.vaultInUse()).put("screen_lock", store != null && store.deviceWrapped()).put("app_code", store != null && store.codeWrapped()));
         result.put("tap", tapState).put("tap_received", data.optJSONArray("tap_received") == null ? new JSONArray() : data.getJSONArray("tap_received"));
         long now=System.currentTimeMillis();
         JSONObject node=data.has("seed_hex")||watchMode()?nativeResult(new JSONObject().put("op","node_status")):new JSONObject();
@@ -1231,6 +1466,7 @@ public final class MainActivity extends Activity {
         String hint=connectionAdvisor.recommendation(now,hasInternet(),vpn,nearbyPeers!=null&&nearbyPeers.length()>0);
         result.put("network_help",new JSONObject().put("recommend_vpn",!hint.isEmpty()).put("issue",connectionAdvisor.issue(now)).put("id",hint.isEmpty()?"":connectionAdvisor.id(hint)));
         result.put("protection", tunnelState);
+        try { result.put("recent_sends", freshRecentSends()); } catch (Exception unreadable) { result.put("recent_sends", new JSONArray()); }
         try { result.put("my_vpn", myVpnView()); if (vpnNotice != null) { result.getJSONObject("my_vpn").put("notice", vpnNotice); vpnNotice = null; } } catch (Exception unreadable) { }
         result.put("background_delivery", data.optBoolean("background_delivery",true) || data.optBoolean("protected_route"));
         result.put("delivery_running", DeliveryService.isRunning());
@@ -1252,6 +1488,7 @@ public final class MainActivity extends Activity {
     private static void requireIdentity() throws Exception { if (!data.has("seed_hex")) throw new Exception("Create or restore your identity first"); }
     /** iOS "Watch an address": a saved public address with no master key. Its balance is verified like a wallet's; nothing can be sent. */
     /** False once the wallet key was erased (or never added): then there is nothing for the app lock to protect. */
+    static boolean vaultInUse() { return store != null && store.vaultInUse(); }
     static boolean hasWalletKey() { return data == null || data.has("seed_hex") || data.has("watch_address"); }
     static boolean watchMode() { return data != null && !data.has("seed_hex") && data.has("watch_address"); }
     /** iOS Offline mode: no internet requests at all (relay, node, prices, artwork, explorer, mining, moderation). Nearby Bluetooth still works. */
@@ -1402,6 +1639,30 @@ public final class MainActivity extends Activity {
         });
         view.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null);
     }
+    /** Removes everything this app keeps on the phone (files, preferences, databases, Keystore keys); Android then closes the app. */
+    private void eraseEverythingNow() throws Exception {
+        try { Mining.removeAll(application); } catch (Exception ignored) { } // unpair the mining computers first
+        try { HomeWidgets.clear(application); } catch (Exception ignored) { }
+        try { NodeSyncJob.schedule(application, false); } catch (Exception ignored) { }
+        try { if (DeliveryService.isRunning()) application.stopService(new Intent(application, DeliveryService.class)); } catch (Exception ignored) { }
+        android.app.ActivityManager manager = application.getSystemService(android.app.ActivityManager.class);
+        if (manager == null || !manager.clearApplicationUserData()) throw new Exception("Android didn't allow the erase. Use Settings › Apps › Parano1d World Wallet › Storage › Clear storage.");
+    }
+    /** POST https://parano1dworld.com/api/chat/forget {identity, ts, sig}; 200 or 409 count as sent. Never throws. */
+    private boolean sendForgetRequest() {
+        try {
+            if (offline() || data == null || !data.has("seed_hex")) return false;
+            JSONObject auth = nativeResult(new JSONObject().put("op", "forget_auth").put("seed_hex", data.getString("seed_hex")).put("now_ms", System.currentTimeMillis()));
+            JSONObject body = ForgetRequest.body(auth);
+            java.net.HttpURLConnection http = (java.net.HttpURLConnection) new java.net.URL(ForgetRequest.URL).openConnection();
+            try {
+                http.setInstanceFollowRedirects(false); http.setUseCaches(false); http.setConnectTimeout(8000); http.setReadTimeout(15000);
+                http.setRequestMethod("POST"); http.setDoOutput(true); http.setRequestProperty("Content-Type", "application/json"); http.setRequestProperty("Accept", "application/json");
+                try (java.io.OutputStream out = http.getOutputStream()) { out.write(body.toString().getBytes(StandardCharsets.UTF_8)); }
+                return ForgetRequest.accepted(http.getResponseCode());
+            } finally { http.disconnect(); }
+        } catch (Exception notSent) { return false; }
+    }
     private static JSONObject merchBalance(String code) throws Exception {
         java.net.HttpURLConnection http = (java.net.HttpURLConnection) new java.net.URL("https://parano1dworld.com/api/store/credit-balance").openConnection();
         try {
@@ -1455,6 +1716,9 @@ public final class MainActivity extends Activity {
             boolean network; try { network = application.getSystemService(android.net.ConnectivityManager.class).getActiveNetwork() != null; } catch (Exception e) { network = true; }
             String bluetooth; try { android.bluetooth.BluetoothAdapter a = application.getSystemService(android.bluetooth.BluetoothManager.class).getAdapter(); bluetooth = a == null || !a.isEnabled() ? "off" : "on"; } catch (Exception e) { bluetooth = "unknown"; }
             out.put("network", network).put("bluetooth", bluetooth).put("offline", coldOffline()).put("sealed", store != null && store.sealed());
+            // iOS 68 cold setup steps: live checks for the screen lock, the wallet and its paper backup.
+            out.put("device_secure", AppLock.available(application)).put("has_wallet", data.has("seed_hex") && !watchMode()).put("backed_up", data.optLong("backup_verified_ms") > 0)
+                .put("used_online", new File(application.getFilesDir(), "chain/accepted.json").isFile());
             if ("signer".equals(c.optString("role")) && data.has("seed_hex") && !watchMode()) {
                 String own = ownerAddress(); out.put("address", own).put("address_frames", new JSONArray(ColdQR.frames(new JSONObject().put("v", 1).put("kind", "address").put("address", own).put("speaks", ColdQR.speaks()), "00000000")));
                 out.put("backed_up", data.optLong("backup_verified_ms") > 0 || data.optLong("backup_saved_ms") > 0);
@@ -1660,6 +1924,66 @@ public final class MainActivity extends Activity {
             default: throw new Exception("Unknown cold wallet action.");
         }
     }
+    // ---- Mesh chain refresh over Bluetooth (iOS 68 protocol; MeshRefresh) ----
+    private static volatile JSONObject meshState = new JSONObject();
+    private static volatile MainActivity meshOwner;
+    private static MeshRefresh meshRefresh;
+    private static synchronized MeshRefresh meshRefresh() {
+        if (meshRefresh == null) meshRefresh = new MeshRefresh(application, new MeshRefresh.Listener() {
+            @Override public void changed(JSONObject mesh) { try { chatWorker.execute(() -> { meshState = mesh; try { publishView(); } catch (Exception ignored) { } }); } catch (RuntimeException busy) { meshState = mesh; } }
+            @Override public void courier(byte[] body) {
+                try {
+                    File folder = new File(application.getCacheDir(), "mesh"); if (!folder.isDirectory() && !folder.mkdirs()) throw new Exception("No room for the update.");
+                    File file = new File(folder, "incoming.bin");
+                    java.nio.file.Files.write(file.toPath(), body);
+                    meshInstall(file, 0);
+                } catch (Exception failed) { meshRefresh.refused(failed.getMessage()); }
+            }
+            @Override public boolean export(JSONObject request) {
+                java.util.concurrent.CompletableFuture<Boolean> answer = new java.util.concurrent.CompletableFuture<>();
+                try { chatWorker.execute(() -> { try { answer.complete(meshExportStart(request)); } catch (Exception busy) { answer.complete(false); } }); }
+                catch (RuntimeException busy) { return false; }
+                try { return answer.get(10, TimeUnit.SECONDS); } catch (Exception slow) { return false; }
+            }
+        });
+        return meshRefresh;
+    }
+    /** Helper: this phone exports a chain update for a nearby phone only while its owner allows it and it is idle. */
+    private static boolean meshExportStart(JSONObject request) throws Exception {
+        MainActivity owner = meshOwner;
+        if (owner == null || !meshHelpAllowed(owner) || data.getJSONObject("chain").optBoolean("running") || pendingChain != null) return false;
+        owner.startChainAction(null, new JSONObject().put("op", "mesh_export").put("mesh_request", request));
+        return true;
+    }
+    /** Requester: install a received update on the chain worker (after any check already running; retried for a minute). */
+    private static void meshInstall(File file, int attempt) {
+        try {
+            chatWorker.execute(() -> {
+                MainActivity owner = meshOwner;
+                try {
+                    if (owner == null) throw new Exception("Open Parano1d to install the update.");
+                    if (data.getJSONObject("chain").optBoolean("running") || pendingChain != null) {
+                        if (attempt >= 20) throw new Exception("This phone was busy checking the chain. Ask the nearby phone again.");
+                        deliveryTimer.postDelayed(() -> meshInstall(file, attempt + 1), 3000); return;
+                    }
+                    owner.startChainAction(null, new JSONObject().put("op", "mesh_install").put("courier_path", file.getAbsolutePath()));
+                } catch (Exception failed) { file.delete(); meshRefresh().refused(failed.getMessage()); }
+            });
+        } catch (RuntimeException busy) { file.delete(); meshRefresh().refused("This phone is busy. Ask the nearby phone again."); }
+    }
+    /** iOS: helping runs only while its owner turned it on, online, unlocked, not in Parano1d mode and not a cold signer. */
+    private static boolean meshHelpAllowed(MainActivity owner) {
+        try {
+            return data != null && data.optBoolean("mesh_help") && owner.nodeAllowed() && !offline() && !data.optBoolean("paranoid_mode") && !coldSignerMode() && !watchMode()
+                && data.has("seed_hex") && data.getJSONObject("connection").optBoolean("online") && NearbyService.permitted(owner);
+        } catch (Exception unknown) { return false; }
+    }
+    private void meshHelperTick() {
+        if (meshRefresh == null && (data == null || !data.optBoolean("mesh_help"))) return;
+        boolean allowed = meshHelpAllowed(this);
+        if (allowed) meshOwner = this;
+        meshRefresh().help(allowed);
+    }
     // ---- Tap to pay over Bluetooth (TapPay) ----
     private static volatile JSONObject tapState = new JSONObject();
     private static TapPay tapPay;
@@ -1696,10 +2020,15 @@ public final class MainActivity extends Activity {
         while (received.length() >= 50) received.remove(0);
         JSONObject entry = new JSONObject().put("txid", txid).put("intent_hex", intentHex).put("amount_micronoid", paid.toString()).put("request_id", request.optString("request_id"))
             .put("received_ms", System.currentTimeMillis()).put("valid_through_height", preview.opt("valid_through_height"));
+        boolean online = !offline() && data.optJSONObject("connection") != null && data.getJSONObject("connection").optBoolean("online");
+        if (online) entry.put("online_ms", entry.getLong("received_ms"));
         received.put(entry);
         watch(txid, "wallet"); store.save(data);
-        if (data.getJSONObject("connection").optBoolean("online")) queueOwnBroadcast(entry);
+        if (online) queueOwnBroadcast(entry);
         publishView();
+        // Owner 20:31 CT: check again just after the 1-minute limit, so the shop is told while the payer is still there.
+        Runnable check = () -> { try { chatWorker.execute(() -> { try { if (data != null) followTapPayments(false, System.currentTimeMillis()); } catch (Exception ignored) { } }); } catch (RuntimeException busy) { } };
+        deliveryTimer.postDelayed(check, TapFollow.ONLINE_SEND_MS + 2_000L); deliveryTimer.postDelayed(check, TapFollow.IN_FLIGHT_MAX_MS + 2_000L);
         return null;
     }
     private static final java.util.Set<String> WATCH_OPS = new java.util.HashSet<>(java.util.Arrays.asList(
@@ -1878,12 +2207,20 @@ public final class MainActivity extends Activity {
         if (data.has("watch_address")) { data.remove("watch_address"); data.remove("watch_key"); data.put("chain", new JSONObject()); clearWalletCaches(); }
         data.put("seed_hex", key);
         JSONObject profile = core("profile", new JSONObject().put("name", "Parano1d user"));
+        try { requireRestoreIdentity(profile.getJSONObject("contact").optString("address")); } catch (Exception other) { data.remove("seed_hex"); throw other; }
         data.put("profile", profile.getJSONObject("contact")).put("invite", profile.getString("invite")).put("profile_named", false);
         if (!label.isEmpty()) data.put("wallet_name", label);
         data.remove("wallets"); data.remove("selected_root"); data.remove("default_root"); WalletAccounts.ensure(data);
         if (AppCode.state(application).optBoolean("erased")) AppCode.reset(application); // after a lockout erase, set a new code
-        store.save(data); ensureDefaultDelivery(); askNotificationPermission();
+        store.save(data); SecureStore.restored(application); ensureDefaultDelivery(); askNotificationPermission();
         return view();
+    }
+    /** After "Forgot the key passphrase" only the same wallet may be restored on this phone (iOS 68). */
+    private static void requireRestoreIdentity(String address) throws Exception {
+        String required = SecureStore.restoreAddress(application);
+        if (required.isEmpty() || required.equals(address)) return;
+        String shown = required.length() > 16 ? required.substring(0, 10) + "…" + required.substring(required.length() - 6) : required;
+        throw new Exception("This phone is waiting for the wallet whose key passphrase was forgotten (" + shown + "). Restore that wallet's recovery key here first.");
     }
     /** Online delivery on = the saved (or default) relays; off = no relays, so messages go only to nearby phones. */
     private static void setOnlineDelivery(boolean on) throws Exception {
@@ -2166,6 +2503,7 @@ public final class MainActivity extends Activity {
         if (op.equals("boot")) { if (data.has("seed_hex") && !offline()) NodeSyncJob.schedule(application, data.optJSONObject("prefs") == null || data.getJSONObject("prefs").optBoolean("background_node", true)); runOnUiThread(() -> applySystemTheme(data.optJSONObject("settings").optString("theme", "system"))); if(data.has("seed_hex")) { ensureDefaultDelivery(); if(data.optBoolean("background_delivery",true) || data.optBoolean("protected_route")) askNotificationPermission(); } return view(); }
         if (op.equals("create_identity")) {
             if (data.has("seed_hex")) throw new Exception("An identity already exists");
+            requireRestoreIdentity("");
             String name = request.getString("name").trim(); if (name.isEmpty() || name.length() > 40) throw new Exception("Enter a display name");
             data.put("seed_hex", randomHex(32)); JSONObject profile = core("profile", new JSONObject().put("name", name));
             data.put("profile", profile.getJSONObject("contact")).put("invite", profile.getString("invite")); store.save(data); ensureDefaultDelivery(); askNotificationPermission(); return view();
@@ -2195,6 +2533,7 @@ public final class MainActivity extends Activity {
         }
         if (op.equals("watch_start")) {
             if (data.has("seed_hex")) throw new Exception("A wallet is active on this phone. Its address can't be replaced by a watch address.");
+            requireRestoreIdentity("");
             String address = request.optString("address").trim();
             if (!WalletKeys.validAddress(address)) throw new Exception("Enter a valid Parano1d address, including its checksum.");
             if (!address.equals(data.optString("watch_address"))) { data.put("chain", new JSONObject()); clearWalletCaches(); }
@@ -2211,11 +2550,12 @@ public final class MainActivity extends Activity {
             JSONObject restored = result.getJSONObject("data");
             JSONObject profile = nativeResult(new JSONObject().put("op", "profile").put("seed_hex", restored.getString("seed_hex")).put("name", restored.getJSONObject("profile").getString("name")));
             if (!profile.getJSONObject("contact").getString("id").equals(restored.getJSONObject("profile").getString("id"))) throw new Exception("Backup identity does not match");
+            requireRestoreIdentity(profile.getJSONObject("contact").optString("address"));
             restored.remove("tunnel_config"); restored.put("protected_route", false);
             data = restored; initializeFields();
             WalletAccounts.ensure(data); // a backup keeps its separate wallets and accounts
             if (AppCode.erased(application)) AppCode.reset(application); // after a lockout erase, set a new code
-            store.save(data); ensureDefaultDelivery(); askNotificationPermission(); return view();
+            store.save(data); SecureStore.restored(application); ensureDefaultDelivery(); askNotificationPermission(); return view();
         }
         if (op.equals("backup_restore_file")) {
             if (data.has("seed_hex")) throw new Exception("Restore on an empty installation");
@@ -2233,8 +2573,37 @@ public final class MainActivity extends Activity {
                 // iOS AppCodeSetupView. Changing an existing code first asks for the phone's screen lock or the current code's unlock.
                 if (!data.has("seed_hex")) throw new Exception("Create or restore your wallet first.");
                 if (AppCode.isSet(this)) confirmUser("Change app code");
-                AppCode.configure(this, request.getString("kind"), request.getString("code"));
+                String newCode = request.getString("code");
+                AppCode.validate(request.getString("kind"), newCode);
+                // Build 170: the vault's app-code key follows the new code; the old one is put back if saving the code fails.
+                byte[] previousWrap = store.codeWrapBytes();
+                if (store.vaultOpen()) store.rewrapCode(newCode);
+                try { AppCode.configure(this, request.getString("kind"), newCode); }
+                catch (Exception failed) { store.restoreCodeWrap(previousWrap); throw failed; }
+                if (!store.vaultInUse()) { String notMoved = openVaultWithCode(newCode); if (notMoved != null) android.util.Log.w("Paramo1dWallet", "Vault move not done yet"); }
                 return view();
+            }
+            case "erase_everything": {
+                // Owner 7 Dec: delete everything this app keeps on this phone (wallets and keys, chats, contacts,
+                // settings, Keystore keys), like clearing the app's storage. Funds stay on-chain; only the recovery key
+                // brings the wallet back. Never while a payment may be unsettled, and only after a fresh approval.
+                if (!"DELETE".equals(request.optString("confirm"))) throw new Exception("Type DELETE to confirm.");
+                if (store != null && store.unsettledPayment(System.currentTimeMillis()) || !sendingPayments.isEmpty())
+                    throw new Exception("A payment from this wallet may not have settled yet. Try again after it has confirmed or expired.");
+                confirmUser("Delete everything from this phone");
+                // iOS 73: one signed request to hide this identity's public posts (and drop its instant alerts), sent
+                // before the keys are deleted. Whatever the answer, the erase still happens.
+                boolean forgetSent = !request.optBoolean("forget") || sendForgetRequest();
+                if (!forgetSent) {
+                    // Android closes the app when it erases, so the "could not be sent" line is shown first.
+                    final java.util.concurrent.CountDownLatch seen = new java.util.concurrent.CountDownLatch(1);
+                    runOnUiThread(() -> new android.app.AlertDialog.Builder(this).setTitle("Posts not hidden")
+                        .setMessage(ForgetRequest.NOT_SENT).setCancelable(false)
+                        .setPositiveButton("Delete everything", (dialog, which) -> seen.countDown()).show());
+                    seen.await(10, java.util.concurrent.TimeUnit.MINUTES);
+                }
+                eraseEverythingNow();
+                return new JSONObject().put("erased", true).put("forget_sent", forgetSent);
             }
             case "app_code_erase": {
                 if (request.getBoolean("enabled")) confirmUser("Enable erase after 10 wrong entries");
@@ -2320,7 +2689,32 @@ public final class MainActivity extends Activity {
                 });
                 return new JSONObject().put("opening", true);
             }
-            case "lock_now": appLock.lock(); pauseNode(); runOnUiThread(this::showLockScreen); return new JSONObject().put("locked", true);
+            case "lock_now": appLock.lock(); pauseNode(); runOnUiThread(this::showLockScreen); forgetSealedWallet(); return new JSONObject().put("locked", true);
+            // iOS 68 key passphrase on every wallet (optional; required on a cold signer): a second seal on the wallet record.
+            case "key_passphrase_set": {
+                requireIdentity();
+                if (store.sealed()) throw new Exception("A key passphrase is already set.");
+                String phrase = request.optString("passphrase");
+                if (phrase.codePointCount(0, phrase.length()) < SecureStore.SEAL_MIN_LENGTH || phrase.length() > 1024) throw new Exception("At least 8 characters. A few random words is strongest.");
+                if (!phrase.equals(request.optString("confirm"))) throw new Exception("The two passphrases don't match.");
+                confirmUser("Set a key passphrase");
+                store.enableSeal(phrase, data); return view();
+            }
+            case "key_passphrase_change": {
+                requireIdentity();
+                if (!store.sealed()) throw new Exception("No key passphrase is set.");
+                String phrase = request.optString("passphrase");
+                if (phrase.codePointCount(0, phrase.length()) < SecureStore.SEAL_MIN_LENGTH || phrase.length() > 1024) throw new Exception("At least 8 characters. A few random words is strongest.");
+                if (!phrase.equals(request.optString("confirm"))) throw new Exception("The two passphrases don't match.");
+                store.changeSeal(request.optString("old_passphrase"), phrase, data); return view();
+            }
+            case "key_passphrase_remove": {
+                requireIdentity();
+                if (coldSignerMode()) throw new Exception("A cold phone keeps its key passphrase. Stop cold mode first.");
+                store.removeSeal(request.optString("passphrase"), data);
+                if (data.optJSONObject("prefs") != null) data.getJSONObject("prefs").remove("passphrase_every_approval"); // iOS 69: off with the passphrase
+                store.save(data); return view();
+            }
             case "phone_security": runOnUiThread(() -> startActivity(new Intent(android.provider.Settings.ACTION_SECURITY_SETTINGS))); return new JSONObject().put("opening", true);
             case "notification_settings": runOnUiThread(() -> startActivity(new Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,getPackageName()))); return new JSONObject().put("opening", true);
             case "chat_storage": return ChatHistory.summary(data, store.savedBytes(), SecureStore.ADMISSION_BYTES);
@@ -2553,10 +2947,26 @@ public final class MainActivity extends Activity {
                 JSONObject prefs = data.optJSONObject("prefs") == null ? new JSONObject().put("live_prices", true) : data.getJSONObject("prefs");
                 if (request.has("live_prices")) prefs.put("live_prices", request.getBoolean("live_prices"));
                 if (request.has("external_media")) prefs.put("external_media", request.getBoolean("external_media"));
+                if (request.has("wallet_via_nodes")) prefs.put("wallet_via_nodes", request.getBoolean("wallet_via_nodes"));
+                if (request.has("server_lookups")) prefs.put("server_lookups", request.getBoolean("server_lookups"));
+                if (request.has("passphrase_every_approval")) {
+                    boolean on = request.getBoolean("passphrase_every_approval");
+                    if (on && (store == null || !store.sealed())) throw new Exception("Set a key passphrase first.");
+                    if (!on) confirmUser("Stop asking for the key passphrase before every approval");
+                    prefs.put("passphrase_every_approval", on);
+                }
+                if (request.has("privacy_level")) {
+                    // "Reset to defaults" and choosing a level change only these four switches: never keys, wallets, contacts or payments.
+                    String level = request.getString("privacy_level");
+                    if (!level.equals("private") && !level.equals("fast")) throw new Exception("Choose Private or Fast.");
+                    if (data.optBoolean("paranoid_mode")) throw new Exception("Turn off Parano1d mode first.");
+                    JSONObject preset = privacyPreset(level); prefs.put("privacy_level", level);
+                    for (String key : PRIVACY_SWITCHES) prefs.put(key, preset.getBoolean(key));
+                }
                 if (request.has("large_payments")) prefs.put("large_payments", request.getBoolean("large_payments"));
                 if (request.has("large_payments_threshold")) { String t = request.getString("large_payments_threshold").trim(); if (t.length() > 24) throw new Exception("Enter an amount above zero."); prefs.put("large_payments_threshold", t); }
                 if (request.has("background_node")) { prefs.put("background_node", request.getBoolean("background_node")); NodeSyncJob.schedule(application, request.getBoolean("background_node") && data.has("seed_hex")); }
-                data.put("prefs", prefs); store.save(data); return view();
+                data.put("prefs", prefs); store.save(data); savePrivacyFlags(); return view();
             }
             case "speed_health": return SpeedHealth.view(this);
             case "block_times": {
@@ -2612,6 +3022,15 @@ public final class MainActivity extends Activity {
                     if (on) getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); else getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                 });
                 return new JSONObject().put("on", on);
+            }
+            // iOS 67: the duplicate-send list (recipient and amount) lives only in the Keystore-encrypted store, never in
+            // the web view's storage; entries older than 10 minutes are dropped whenever it is read or written.
+            case "recent_send_record": {
+                String to = request.getString("to"), amount = request.getString("amount");
+                if (!to.matches("[0-9a-z]{8,128}") || !amount.matches("[0-9]{1,20}")) throw new Exception("Invalid send record.");
+                JSONArray list = freshRecentSends(); JSONArray next = new JSONArray().put(new JSONObject().put("to", to).put("amount", amount).put("at", System.currentTimeMillis()));
+                for (int i = 0; i < list.length() && next.length() < 20; i++) next.put(list.get(i));
+                data.put("recent_sends", next); store.save(data); return view();
             }
             case "vpn_import_file": {
                 runOnUiThread(() -> { backupPickerActive = true; startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), 42); });
@@ -2677,6 +3096,31 @@ public final class MainActivity extends Activity {
                 return view();
             }
             case "tap_stop": if (tapPay != null) tapPay.stop(); tapState = new JSONObject(); return view();
+            case "mesh_request_start": {
+                // "Refresh through a nearby phone": public chain facts and this wallet's public address only.
+                if (data.optBoolean("paranoid_mode")) throw new Exception("Refresh through a nearby phone is off in Parano1d mode: the nearby phone would look up this wallet's coins through a server.");
+                if (coldSignerMode()) throw new Exception("This phone is a cold signer. Bluetooth stays off.");
+                if (watchMode()) throw new Exception("This is a watch-only address. It refreshes when this phone is online.");
+                requireIdentity(); requireTapPermission();
+                JSONObject info = AssetSend.node(new JSONObject().put("op", "mesh_request_info").put("data_dir", new File(getFilesDir(), "chain").getAbsolutePath()));
+                String hash = info.optString("have_hash"), origin = info.optString("origin_key", "");
+                long have = info.optLong("have_height");
+                if (have <= 0 || !hash.matches("[0-9a-f]{64}")) throw new Exception("This phone has no verified chain yet. Go online once first.");
+                byte[] bytes = MeshRefresh.encodeRequest(MeshRefresh.newRequestId(), ownerAddress(), have, hash, origin, System.currentTimeMillis());
+                if (bytes == null) throw new Exception("The refresh request couldn't be made.");
+                meshOwner = this; meshRefresh().request(bytes);
+                JSONObject starting = new JSONObject(meshState.toString()).put("requesting", true).put("state", "Starting Bluetooth…").put("failure", "").put("progress", 0);
+                starting.remove("refreshed_height"); meshState = starting;
+                return view();
+            }
+            case "mesh_request_stop": if (meshRefresh != null) meshRefresh.stopRequest(); return view();
+            case "mesh_help": {
+                boolean on = request.getBoolean("enabled");
+                if (on) { if (coldSignerMode()) throw new Exception("This phone is a cold signer. Bluetooth stays off."); requireTapPermission(); }
+                data.put("mesh_help", on); store.save(data);
+                if (!on && meshRefresh != null) meshRefresh.help(false);
+                return view();
+            }
             case "nearby_start": if (coldSignerMode()) throw new Exception("This phone is a cold signer. Bluetooth stays off."); runOnUiThread(this::startNearby); return view();
             case "nearby_stop": runOnUiThread(() -> stopService(new Intent(this, NearbyService.class))); return view();
             case "nearby_scan": NearbyService.scan(); return view();
@@ -3475,6 +3919,12 @@ public final class MainActivity extends Activity {
     }
     /** Bring-your-own VPN (owner, 6 Dec): true while the person's VPN is down and they allowed going direct, or while the
      *  phone's own VPN already carries everything. The wallet then connects as it does with the setting off. */
+    static JSONArray freshRecentSends() throws Exception {
+        long now = System.currentTimeMillis(); JSONArray list = data.optJSONArray("recent_sends"), fresh = new JSONArray();
+        for (int i = 0; list != null && i < list.length(); i++) { JSONObject e = list.optJSONObject(i); if (e != null && now - e.optLong("at") < 600_000 && e.optLong("at") <= now + 60_000) fresh.put(e); }
+        if (list != null && fresh.length() != list.length()) { if (fresh.length() == 0) data.remove("recent_sends"); else data.put("recent_sends", fresh); store.save(data); }
+        return fresh;
+    }
     static volatile boolean vpnDirect;
     static volatile String vpnNotice; // shown once after a file import
     static boolean routeOn() { JSONObject loaded = data; return loaded != null && loaded.optBoolean("protected_route") && !vpnDirect; }
@@ -3628,6 +4078,7 @@ public final class MainActivity extends Activity {
         if (request.getString("op").equals("payment_send")) reserveStorage(2 * 1024 * 1024);
         if(automatic) request.put("follow",true);
         JSONObject snapshot = new JSONObject().put("seed_hex",watchMode()?data.getString("watch_key"):WalletAccounts.activeSeed(data)).put("account_index", watchMode() ? 0 : WalletAccounts.activeIndex(data)).put("owner",watchMode()?data.getString("watch_address"):ownerAddress()).put("settings",new JSONObject(data.getJSONObject("settings").toString())).put("paranoid_mode",data.optBoolean("paranoid_mode"));
+        snapshot.put("wallet_via_nodes", privacyAllows("wallet_via_nodes"));
         snapshot.put("online",data.getJSONObject("connection").optBoolean("online"));
         if (watchMode()) snapshot.put("owner_address", data.getString("watch_address"));
         if (request.getString("op").equals("payment_preview")) snapshot.put("prepared_payments",new JSONArray(data.getJSONArray("prepared_payments").toString())).put("receipts",new JSONArray(data.getJSONArray("receipts").toString()));
@@ -3691,6 +4142,8 @@ public final class MainActivity extends Activity {
         if (data.optBoolean("protected_route") && !protectedRoute) beginProtection();
                         String op = request.getString("op");
                         if (op.equals("sync")) data.put("chain", result.getJSONObject("chain").put("running", false).put("automatic",false).put("checked_at_ms", System.currentTimeMillis()));
+                        // Mesh refresh: the verified chain point and balance from the update; the next online check replaces it.
+                        if (op.equals("mesh_install")) data.put("chain", result.getJSONObject("chain").put("running", false).put("automatic",false).put("checked_at_ms", System.currentTimeMillis()));
                         if (op.equals("sync")) try { JSONObject verified = data.getJSONObject("chain"); WalletAlerts.observeBalance(application, ownerAddress(), alertWalletName(), verified.optString("balance"), verified.optLong("balance_height", verified.optLong("height")), visible); } catch (Exception ignored) { }
                         if (op.equals("sync")) crossCheckIfDue();
                         if (op.equals("sync")) checkOtherWallets();
@@ -3835,13 +4288,59 @@ public final class MainActivity extends Activity {
         String op = request.getString("op");
         String rpc = snapshot.getJSONObject("settings").optString("rpc");
         boolean paranoid=snapshot.optBoolean("paranoid_mode");
-        request.put("paranoid_mode",paranoid);
+        // Private (iOS 68): wallet data and sends through blockchain peers only, like Parano1d mode, without its other limits.
+        boolean viaPeers = paranoid || !snapshot.optBoolean("wallet_via_nodes", true);
+        request.put("paranoid_mode",viaPeers);
         File artifacts = new File(getFilesDir(), "artifacts"); File chain = new File(getFilesDir(), "chain");
-        if (op.equals("broadcast_send") && !paranoid && rpc.isEmpty()) throw new Exception("Add a chain data endpoint in Settings");
+        if (op.equals("broadcast_send") && !viaPeers && rpc.isEmpty()) throw new Exception("Add a chain data endpoint in Settings");
+        if (op.equals("mesh_install")) {
+            // Requester: the node engine verifies the courier's chain with the same verifier as a peer download and
+            // installs it only if every check passes; then this wallet's offline view is rebuilt from the carried coin
+            // proofs, checked again against that locally verified chain. No network is used.
+            File courier = new File(request.getString("courier_path"));
+            try {
+                if (paranoid) throw new Exception("Refresh through a nearby phone is off in Parano1d mode.");
+                if (!courier.getCanonicalPath().startsWith(new File(getCacheDir(), "mesh").getCanonicalPath() + File.separator)) throw new Exception("Invalid chain update");
+                installParameters(artifacts);
+                if (!new File(artifacts, "legacy").isFile()) throw new Exception("Install the released verification parameters first.");
+                String owner = snapshot.getString("owner");
+                JSONObject imported = AssetSend.node(new JSONObject().put("op", "mesh_import").put("owner", owner).put("courier_path", courier.getAbsolutePath())
+                    .put("artifacts", artifacts.getAbsolutePath()).put("data_dir", chain.getAbsolutePath()));
+                File saved = new File(chain, "wallet-" + owner + ".json");
+                JSONObject coins = new JSONObject(new String(java.nio.file.Files.readAllBytes(saved.toPath()), java.nio.charset.StandardCharsets.UTF_8));
+                if (!owner.equals(coins.optString("owner")) || coins.optJSONArray("proofs") == null) throw new Exception("The update's coin proofs couldn't be read.");
+                JSONObject args = new JSONObject().put("op", "wallet_sync").put("artifacts", artifacts.getAbsolutePath()).put("data_dir", chain.getAbsolutePath()).put("rpc", "")
+                    .put("seed_hex", snapshot.getString("seed_hex")).put("account_index", snapshot.optInt("account_index")).put("mesh_proofs", coins.getJSONArray("proofs"));
+                JSONObject synced = nativeResult(args).put("transport", "mesh-courier");
+                meshRefresh().installed(imported.optLong("height"));
+                return new JSONObject().put("chain", synced);
+            } catch (Exception refused) { meshRefresh().refused(refused.getMessage()); throw refused; }
+            finally { courier.delete(); }
+        }
+        if (op.equals("mesh_export")) {
+            // Helper: a newer verified chain point and the requester's coin proofs (looked up through Parano1d World
+            // nodes, which learn that one address). Public data only; no key is used.
+            JSONObject asked = request.getJSONObject("mesh_request"); String id = asked.optString("request_id").toLowerCase(java.util.Locale.ROOT);
+            File out = new File(new File(getCacheDir(), "mesh"), "outgoing-" + id + ".bin");
+            try {
+                if (paranoid) throw new Exception("Helping is off in Parano1d mode.");
+                MeshRefresh.parseRequest(ColdQR.canonical(asked).getBytes(java.nio.charset.StandardCharsets.UTF_8), System.currentTimeMillis());
+                installParameters(artifacts);
+                if (!new File(artifacts, "legacy").isFile()) throw new Exception("Install the released verification parameters first.");
+                if (!out.getParentFile().isDirectory() && !out.getParentFile().mkdirs()) throw new Exception("No room for the update.");
+                AssetSend.node(new JSONObject().put("op", "mesh_export").put("owner", asked.getString("owner")).put("have_height", asked.getLong("have_height"))
+                    .put("have_hash", asked.getString("have_hash")).put("origin_key", asked.optString("origin_key")).put("out_path", out.getAbsolutePath())
+                    .put("artifacts", artifacts.getAbsolutePath()).put("data_dir", chain.getAbsolutePath()));
+                byte[] body = java.nio.file.Files.readAllBytes(out.toPath());
+                meshRefresh().send(id, body);
+                return new JSONObject().put("mesh_helped", true);
+            } catch (Exception failed) { meshRefresh().exportFailed(id, failed.getMessage()); throw failed; }
+            finally { out.delete(); }
+        }
         if (op.equals("sync") || op.equals("payment_preview")) {
             installParameters(artifacts);
             if (!new File(artifacts, "legacy").isFile()) throw new Exception("Install the released verification parameters to synchronize");
-            if (op.equals("payment_preview") && !paranoid && rpc.isEmpty() && !request.optBoolean("use_cached")) throw new Exception("Add a chain data endpoint in Settings");
+            if (op.equals("payment_preview") && !viaPeers && rpc.isEmpty() && !request.optBoolean("use_cached")) throw new Exception("Add a chain data endpoint in Settings");
             JSONObject args = new JSONObject(request.toString()).put("artifacts", artifacts.getAbsolutePath()).put("data_dir", chain.getAbsolutePath()).put("rpc", rpc).put("seed_hex", snapshot.getString("seed_hex")).put("account_index", snapshot.optInt("account_index"));
             if (snapshot.has("owner_address")) { if (op.equals("payment_preview")) throw new Exception("Watch-only addresses can't send."); args.put("owner_address", snapshot.getString("owner_address")); }
             if (op.equals("payment_preview")) {
@@ -3864,7 +4363,7 @@ public final class MainActivity extends Activity {
                 JSONObject planned = offline() ? nativeResult(args.put("online", false).put("use_cached", true)) : withEndpoints(snapshot.getJSONObject("settings"), args);
                 return planned.put("chat", request.optString("chat")).put("invoice_id", request.optString("invoice_id")).put("replaces_txid", request.optString("replaces_txid"));
             }
-            if (paranoid || !rpc.isEmpty()) return new JSONObject().put("chain", withEndpoints(snapshot.getJSONObject("settings"), args.put("op", "wallet_sync")));
+            if (viaPeers || !rpc.isEmpty()) return new JSONObject().put("chain", withEndpoints(snapshot.getJSONObject("settings"), args.put("op", "wallet_sync")));
             JSONObject synced = nativeResult(args.put("op", "sync_once")); return new JSONObject().put("chain", synced.getJSONObject("verified"));
         }
         // Token and NFT sends through the iOS Node + wallet cores (see AssetSend). Same rules as iOS: verified
@@ -3875,8 +4374,8 @@ public final class MainActivity extends Activity {
             File files = getFilesDir();
             // Runs on the chain worker: reads only the snapshot; the reply step registers status watches.
             if (op.equals("asset_send_prepare")) return AssetSend.prepare(snapshot, artifacts, chain, files, request);
-            if (op.equals("asset_send_approve")) return AssetSend.approve(snapshot, artifacts, chain, files, request, snapshot.optBoolean("paranoid_mode"));
-            if (op.equals("asset_send_retry")) return AssetSend.retry(snapshot, artifacts, files, request.getString("txid"), snapshot.optBoolean("paranoid_mode")).put("txid", request.getString("txid")).put("submitted", true);
+            if (op.equals("asset_send_approve")) return AssetSend.approve(snapshot, artifacts, chain, files, request, viaPeers);
+            if (op.equals("asset_send_retry")) return AssetSend.retry(snapshot, artifacts, files, request.getString("txid"), viaPeers).put("txid", request.getString("txid")).put("submitted", true);
             return AssetSend.reconcile(snapshot, artifacts, chain, files);
         }
         if (op.equals("asset_sync")) {
@@ -3896,8 +4395,8 @@ public final class MainActivity extends Activity {
             boolean online = data != null && data.optJSONObject("connection") != null && data.getJSONObject("connection").optBoolean("online");
             boolean savedCheck = review.optBoolean("using_saved_state") || !online;
             if (savedCheck && !ChainPolicy.offlineSignAllowed(timeLeft))
-                throw new Exception("This phone's last chain check is too old for an offline payment: it would run out of time before it could confirm. Nothing was signed. Connect to the internet for a moment so the wallet can update, then send again.");
-            JSONObject authorized = nativeResult(WalletKeys.approval(new JSONObject().put("op", "payment_authorize"), request).put("paranoid_mode",paranoid).put("seed_hex", snapshot.getString("seed_hex")).put("account_index", snapshot.optInt("account_index")).put("review_id", review.getString("review_id")).put("unsigned_intent", review.getString("unsigned_intent")).put("data_dir", chain.getAbsolutePath()).put("artifacts", artifacts.getAbsolutePath()).put("online", snapshot.optBoolean("online")).put("gift_view", request.optBoolean("gift_view")));
+                throw new Exception("This phone's last chain check is too old for an offline payment: it would run out of time before it could confirm. Nothing was signed. Connect to the internet for a moment so the wallet can update, or refresh through a nearby phone, then send again.");
+            JSONObject authorized = nativeResult(WalletKeys.approval(new JSONObject().put("op", "payment_authorize"), request).put("paranoid_mode",viaPeers).put("seed_hex", snapshot.getString("seed_hex")).put("account_index", snapshot.optInt("account_index")).put("review_id", review.getString("review_id")).put("unsigned_intent", review.getString("unsigned_intent")).put("data_dir", chain.getAbsolutePath()).put("artifacts", artifacts.getAbsolutePath()).put("online", snapshot.optBoolean("online")).put("gift_view", request.optBoolean("gift_view")));
             authorized.put("chat", review.optString("chat")).put("invoice_id", review.optString("invoice_id")).put("replaces_txid", review.optString("replaces_txid"));
             if (review.has("valid_through_height")) authorized.put("valid_through_height", review.getLong("valid_through_height"));
             for (String key : new String[]{"to", "amount", "fee"}) authorized.put(key, review.get(key));
@@ -4101,22 +4600,58 @@ public final class MainActivity extends Activity {
                 final boolean already = frozen.optBoolean("submitted");
                 for (int i = 0; i < packets.length(); i++) if (packets.getJSONObject(i).getString("txid").equals(frozen.getString("txid"))) { JSONObject q = packets.getJSONObject(i); if (error == null) { q.put("submitted", true); q.remove("delivery_error"); } else if (!already && !q.optBoolean("submitted")) q.put("submitted", false).put("delivery_error", error.substring(0, Math.min(300, error.length()))); }
                 JSONArray tapIn = data.optJSONArray("tap_received");
-                for (int i = 0; error == null && tapIn != null && i < tapIn.length(); i++) if (tapIn.getJSONObject(i).optString("txid").equals(frozen.getString("txid"))) tapIn.getJSONObject(i).put("submitted", true);
+                for (int i = 0; tapIn != null && i < tapIn.length(); i++) if (tapIn.getJSONObject(i).optString("txid").equals(frozen.getString("txid"))) {
+                    JSONObject entry = tapIn.getJSONObject(i);
+                    if (TapFollow.finished(entry)) continue;
+                    // iOS 69: sent once it reaches the network; a real refusal fails it and the person is always told.
+                    if (error == null) { if (TapFollow.WAITING.equals(TapFollow.status(entry))) TapFollow.mark(entry, TapFollow.SENT, System.currentTimeMillis(), "Sent to the network · not confirmed yet"); }
+                    else if (TapFollow.refusal(error)) { TapFollow.mark(entry, TapFollow.FAILED, System.currentTimeMillis(), TapFollow.FAILED_NOTE); WalletAlerts.tapFailed(application, entry.optString("amount_micronoid"), entry.optString("txid")); }
+                }
                 if (error == null && !already) { JSONObject message = new JSONObject().put("type", "relay_update").put("txid", frozen.getString("txid")).put("stage", "submitted").put("receipt_hex", JSONObject.NULL); if (frozen.optString("chat").startsWith("d:")) sendMessage(frozen.getString("chat"), message); else recordObservation(new JSONObject().put("id", randomHex(32)).put("sender", data.getJSONObject("profile")).put("chat", "wallet").put("created_ms", System.currentTimeMillis()).put("message", message)); }
                 store.save(data); flushOutbox(); publishView();
             } catch (Exception ignored) { } finally { sendingPayments.remove(txid); } });
         }); } catch (java.util.concurrent.RejectedExecutionException busy) { sendingPayments.remove(txid); }
     }
+    /** iOS 69 tap to pay follow-through: each received tap payment goes waiting → sent → confirmed, or failed (always
+     *  told), with the same signed bytes resent once if the network lost it. Finished entries stay listed 3 days. */
+    private static void followTapPayments(boolean reconnected, long now) throws Exception {
+        JSONArray tapReceived = data.optJSONArray("tap_received");
+        if (tapReceived == null || tapReceived.length() == 0) return;
+        Set<String> included = new HashSet<>(); JSONArray watching = data.getJSONArray("watches");
+        for (int j = 0; j < watching.length(); j++) if ("included".equals(watching.getJSONObject(j).optString("stage"))) included.add(watching.getJSONObject(j).optString("txid"));
+        long verifiedHeight = data.getJSONObject("chain").optLong("height");
+        boolean online = !offline() && data.optJSONObject("connection") != null && data.getJSONObject("connection").optBoolean("online");
+        boolean changed = false; JSONArray keep = new JSONArray();
+        for (int i = 0; i < tapReceived.length(); i++) {
+            JSONObject entry = tapReceived.getJSONObject(i);
+            String txid = entry.optString("txid");
+            // Owner 20:31 CT: online, a waiting tap payment gets 1 minute to reach the network (the clock starts when online).
+            if (online && TapFollow.WAITING.equals(TapFollow.status(entry)) && !entry.has("online_ms")) { entry.put("online_ms", now); changed = true; }
+            String action = TapFollow.next(entry, now, included.contains(txid), verifiedHeight, sendingPayments.contains(txid));
+            if (action.equals("remove")) { changed = true; continue; }
+            keep.put(entry);
+            if (action.equals("confirm")) {
+                TapFollow.mark(entry, TapFollow.CONFIRMED, now, "Confirmed on the network"); changed = true;
+                WalletAlerts.tapConfirmed(application, entry.optString("amount_micronoid"), txid, visible);
+            } else if (action.equals("confirm_late")) {
+                entry.remove("timed_out"); TapFollow.mark(entry, TapFollow.CONFIRMED, now, TapFollow.LATE_NOTE); changed = true;
+                WalletAlerts.tapConfirmedLate(application, entry.optString("amount_micronoid"), txid);
+            } else if (action.equals("fail")) {
+                TapFollow.mark(entry, TapFollow.FAILED, now, TapFollow.FAILED_NOTE); entry.put("timed_out", true); changed = true;
+                WalletAlerts.tapFailed(application, entry.optString("amount_micronoid"), txid);
+            } else if (action.equals("broadcast")) {
+                if (reconnected || now - entry.optLong("last_delivery_ms") >= ChainPolicy.RESEND_UNSENT_MS) queueOwnBroadcast(entry);
+            } else if (action.equals("resend") && !sendingPayments.contains(txid)) {
+                entry.put("resent", true); changed = true; queueOwnBroadcast(entry);
+            }
+        }
+        if (changed) { data.put("tap_received", keep); store.save(data); publishView(); }
+    }
     private static void retryPendingPayments(boolean reconnected) throws Exception {
         if (!data.getJSONObject("connection").optBoolean("online") || tunnelStarting) return;
         long now = System.currentTimeMillis();
-        // Tap payments this phone received: sent to the network too (same signed bytes), until a receipt is found.
-        JSONArray tapReceived = data.optJSONArray("tap_received");
-        for (int i = 0; tapReceived != null && i < tapReceived.length(); i++) {
-            JSONObject entry = tapReceived.getJSONObject(i);
-            if (now - entry.optLong("received_ms", now) > 3 * 3600_000L || entry.optBoolean("submitted")) continue;
-            if (reconnected || now - entry.optLong("last_delivery_ms") >= ChainPolicy.RESEND_UNSENT_MS) queueOwnBroadcast(entry);
-        } JSONArray packets = data.getJSONArray("prepared_payments"), receipts = data.getJSONArray("receipts");
+        followTapPayments(reconnected, now);
+        JSONArray packets = data.getJSONArray("prepared_payments"), receipts = data.getJSONArray("receipts");
         // iOS 234: any approved payment with no receipt is sent again with its identical signed bytes: after 60 s if it
         // never reached the network, every 5 minutes if it did, until a receipt is found or its window has closed.
         long verifiedHeight = data.getJSONObject("chain").optLong("height");
@@ -4417,6 +4952,8 @@ public final class MainActivity extends Activity {
     static final String HISTORY_RPC = "https://parano1dworld.com/api/chain-rpc";
     static JSONObject withEndpoints(JSONObject settings, JSONObject args) throws Exception {
         if (args.optBoolean("paranoid_mode")) return nativeResult(args);
+        // Private privacy level (iOS 68): wallet data from blockchain peers only, the same verified route as Parano1d mode.
+        if (!privacyAllows("wallet_via_nodes")) return nativeResult(new JSONObject(args.toString()).put("paranoid_mode", true));
         java.util.ArrayList<String> endpoints = new java.util.ArrayList<>();
         String primary = settings.optString("rpc"); if (!primary.isEmpty()) endpoints.add(primary);
         JSONArray backups = settings.optJSONArray("rpc_backups");

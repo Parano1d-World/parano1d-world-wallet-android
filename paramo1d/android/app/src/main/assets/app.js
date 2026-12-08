@@ -202,6 +202,7 @@ function autoVerifyReceipts() {
 function render() {
   setTimeout(autoVerifyReceipts, 0);
   if (tapView && $('modal').open) try { tapView(); } catch { }
+  if ($('modal').open && $('modal').dataset.kind === 'NEARBY REFRESH') try { MeshUI.draw(); } catch { }
   if (typeof ColdWalletUI !== 'undefined') try { ColdWalletUI.home(); if ($('modal').open && $('modal').dataset.kind === 'COLD WALLET') ColdWalletUI.draw(); } catch { }
   applyTheme();
   try { Avatars.observe(state?.messages); } catch { }
@@ -529,7 +530,7 @@ async function sharePrepared(txid) { if(state?.community_paused) return; await r
 // labelled "ESTIMATE · VERIFYING". Display only: kept in memory for at most 10 minutes, refetched at most once a
 // minute, off in Parano1d mode, with My VPN and offline. Sending, tokens and NFTs still wait for the verified State.
 let explorerEstimate = null, explorerEstimateAt = 0, explorerEstimateLoading = false;
-function estimateAllowed() { return !!state?.profile?.address && !state.chain?.balance && !state.paranoid_mode && !state.protection?.enabled && state.connection?.online !== false; }
+function estimateAllowed() { return !!state?.profile?.address && !state.chain?.balance && !state.paranoid_mode && !state.protection?.enabled && state.connection?.online !== false && state.privacy?.effective?.server_lookups !== false; }
 function currentEstimate() {
   if (!estimateAllowed() || !explorerEstimate || explorerEstimate.address !== state.profile.address || Date.now() - explorerEstimate.at > 600000) return null;
   return explorerEstimate;
@@ -1040,21 +1041,16 @@ const TokenSafety = (() => {
 /** Sending the same NOID amount to the same address as a payment approved in the last 10 minutes asks once first.
  *  It never blocks, and asks only once for that recipient and amount (this app session). */
 const DuplicateSend = (() => {
-  const KEY = 'send.recent.v1', WINDOW_MS = 600000, acknowledged = new Set();
+  // iOS 67: the list (recipient and amount) is kept only in the phone's encrypted store (native); this screen reads
+  // the fresh entries from the state and records through native. The old web-storage copy is removed once.
+  const WINDOW_MS = 600000, acknowledged = new Set();
+  try { localStorage.removeItem('send.recent.v1'); } catch { }
   const key = (to, amount) => `${to}|${amount}`;
-  /** Only entries from the last 10 minutes. Older ones are removed from storage when read (iOS 65 review), so
-   *  recipients and amounts don't linger on the phone after the check no longer needs them. */
-  function entries(now = Date.now()) {
-    let list; try { const v = JSON.parse(localStorage.getItem(KEY) || '[]'); list = Array.isArray(v) ? v : []; } catch { list = []; }
-    const fresh = list.filter(e => now - e.at < WINDOW_MS && e.at <= now + 60000);
-    try { if (!fresh.length) localStorage.removeItem(KEY); else if (fresh.length !== list.length) localStorage.setItem(KEY, JSON.stringify(fresh)); } catch { }
-    return fresh;
-  }
-  function record(to, amount, at = Date.now()) {
+  /** Only entries from the last 10 minutes (the native side also drops older ones whenever it reads the list). */
+  function entries(now = Date.now()) { return (state?.recent_sends || []).filter(e => now - e.at < WINDOW_MS && e.at <= now + 60000); }
+  function record(to, amount) {
     if (!to || !/^\d+$/.test(String(amount))) return;
-    const list = entries().filter(e => at - e.at < WINDOW_MS && e.at <= at);
-    list.unshift({ to, amount: String(amount), at });
-    try { localStorage.setItem(KEY, JSON.stringify(list.slice(0, 20))); } catch { }
+    native('recent_send_record', { to, amount: String(amount) }).then(next => { if (next?.profile) state = next; }).catch(() => { });
   }
   function match(to, amount, now = Date.now(), list = entries(now)) {
     if (amount == null) return null;
@@ -1166,6 +1162,7 @@ function incomingUnconfirmed() {
   const included = new Set((state?.observations || []).filter(o => o?.message?.stage === 'included').map(o => o.message.txid));
   for (const entry of state?.tap_received || []) {
     if (!entry?.txid || seen.has(entry.txid) || included.has(entry.txid)) continue; seen.add(entry.txid);
+    if (entry.status === 'failed' || entry.status === 'confirmed') continue; // iOS 69: finished (listed on Get paid by tap)
     if ((state.receipts || []).some(r => r.verified && r.txid === entry.txid)) continue;
     if (entry.valid_through_height && tip && tip > Number(entry.valid_through_height)) continue;
     if (Date.now() - Number(entry.received_ms || 0) > 3 * 3600000) continue;
@@ -1316,7 +1313,11 @@ async function syncAssets(button) {
 // the person taps "Show artwork". Holdings themselves are always verified on the phone.
 // the design notes (owner, 23 Nov 19:10): on by default in every edition. The only switch is
 // Settings → NFTs; a saved "off" stays off and unset means on. Being offline always blocks it.
-function externalMedia() { return state?.prefs?.external_media !== false && state?.connection?.online !== false; }
+/** Token and NFT names and pictures (tradedata.parano1d.org). Privacy level (iOS 68): off in Private and Parano1d unless turned on. */
+function externalMedia() {
+  const allowed = state?.privacy?.effective ? state.privacy.effective.external_media !== false && state.privacy.effective.server_lookups !== false : state?.prefs?.external_media !== false;
+  return allowed && state?.connection?.online !== false;
+}
 async function setArtwork(on) { state = await native('prefs_set', { external_media: !!on }); assetState.media.clear?.(); assetState.pending.clear?.(); render(); renderAssets(); }
 function showArtworkButton() { return element('p', { class: 'card-note artwork-off-note', text: state?.connection?.online === false ? 'Artwork doesn’t load while offline.' : 'Artwork is off. You can turn it on in Settings → NFTs.' }); }
 function mediaFor(hash) {
@@ -1903,6 +1904,36 @@ const QuietPlan = (() => {
   return { schedule, take, clear: () => { clearTimeout(timer); cached = null; } };
 })();
 
+/** Mesh chain refresh (iOS 68): an offline phone whose saved balance is from an earlier payment period asks a nearby
+ *  online phone for a newer verified chain point and fresh proofs of its coins, over Bluetooth. This phone checks it all
+ *  with the same verifier as a peer download and keeps its old data if anything is wrong. */
+const MeshUI = (() => {
+  let asked = false;
+  const offers = (message = '') => /too old for an offline payment|earlier payment period/i.test(String(message)) && !state?.paranoid_mode && !state?.watch_only && state?.cold?.role !== 'signer';
+  function draw() {
+    const mesh = state?.mesh || {}, done = !!mesh.refreshed_height && !mesh.requesting;
+    const stop = () => run(null, async () => { asked = false; $('modal').close(); state = await native('mesh_request_stop'); render(); });
+    const nodes = [];
+    if (state?.paranoid_mode) nodes.push(element('p', { class: 'mining-note orange', text: 'Off in Parano1d mode: the nearby phone would look up this wallet’s coins through a server.' }));
+    else if (!asked && !mesh.requesting && !done) {
+      nodes.push(settingsRow({ icon: 'shield-check', title: 'Checked on this phone', detail: 'The nearby phone only carries the data. This phone verifies it exactly like a download from mainnet peers, and keeps its old data if anything is wrong.' }),
+        settingsRow({ icon: 'eye', title: 'What the nearby phone learns', detail: 'This wallet’s public address. It looks up the coins through Parano1d World nodes, which also see the address. No keys leave this phone.' }),
+        element('button', { class: 'primary-button', id: 'mesh-ask', text: 'Ask a nearby phone ↗', onclick: e => run(e.currentTarget, async () => { asked = true; state = await native('mesh_request_start'); render(); draw(); }) }),
+        element('p', { class: 'card-note', text: 'The other phone needs internet, this app, and “Help nearby phones refresh” turned on. Bluetooth can stay on in Airplane Mode.' }));
+    } else {
+      const progress = Math.max(0, Math.min(100, Number(mesh.progress) || 0));
+      nodes.push(element('div', { class: 'mesh-hero', id: 'mesh-status' }, icon(done ? 'check' : 'nearby'), element('strong', { text: mesh.state || 'Starting Bluetooth…' }),
+          progress > 0 && !done ? element('div', { class: 'mesh-progress', role: 'progressbar', 'aria-valuenow': String(progress) }, element('span', { style: `width:${progress}%` })) : '',
+          done ? element('small', { id: 'mesh-done', text: `Verified block ${Number(mesh.refreshed_height).toLocaleString()}. You can send offline again.` }) : '',
+          mesh.failure ? element('small', { class: 'orange', id: 'mesh-failure', text: mesh.failure }) : ''),
+        element('button', { class: done ? 'primary-button' : 'outline-button', id: 'mesh-stop', text: done ? 'Done' : 'Stop', onclick: stop }));
+    }
+    modal('Refresh through a nearby phone.', nodes, 'NEARBY REFRESH');
+  }
+  function show() { asked = !!state?.mesh?.requesting; draw(); }
+  return Object.freeze({ offers, show, draw });
+})();
+
 /** Tap to pay over Bluetooth (owner, 5 Dec). The receiver offers a request; the payer holds the phones together, reviews
  *  and approves as usual. Bluetooth hands the signed payment over; it is "not confirmed" until it reaches the network. */
 let tapView = null;
@@ -1917,21 +1948,47 @@ function showTapReceive() {
     state = await native('tap_receive_start', { amount: paymentAmount(amount.input.value) }); render(); tapReceiveScreen();
   }) });
   modal('Get paid by tap.', [element('p', { text: 'Enter the amount. Then hold the other phone against this one. They review and approve it on their phone.' }), amount.label, start,
-    element('p', { class: 'card-note', text: 'Works over Bluetooth, with or without internet. The payment is final only once it reaches the network.' })], 'RECEIVE');
+    element('p', { class: 'card-note', text: 'Works over Bluetooth, with or without internet. The payment is final only once it reaches the network.' }), tapHistory()], 'RECEIVE');
+}
+function tapStatus(e) { return e?.status || (e?.submitted ? 'sent' : 'waiting'); }
+/** Owner 20:31 CT: online, a tap payment gets 1 minute to reach the network; offline it says so at once. */
+function tapLabel(e) {
+  const status = tapStatus(e), online = !state?.offline_mode && !!state?.connection?.online;
+  if (status === 'confirmed') return e.note && /refund/.test(e.note) ? e.note : 'Confirmed';
+  if (status === 'failed') return 'Not accepted. Ask the payer to pay again.';
+  if (status === 'sent') return 'Sent to the network · not confirmed yet';
+  return online ? 'Sending to the network… (about a minute at most)' : 'Offline: not sent yet. It keeps trying for 3 hours. Don’t hand over goods until it’s sent.';
+}
+/** iOS 69: tap payments this phone received in the last 3 days, with where each one stands. */
+function tapHistory() {
+  const list = (state?.tap_received || []).filter(e => e?.txid).slice(-10).reverse();
+  if (!list.length) return '';
+  return element('div', { class: 'tap-history', id: 'tap-history' }, element('strong', { text: 'Recent tap payments' }), ...list.map(e => {
+    const status = tapStatus(e);
+    let amount = ''; try { amount = `${formatMicronoid(BigInt(e.amount_micronoid))} NOID`; } catch { }
+    return element('div', { class: `tap-history-row ${status}`, 'data-status': status }, icon(status === 'confirmed' ? 'check' : status === 'failed' ? 'close' : 'clock'),
+      element('span', { class: 'row-text' }, element('strong', { text: amount }), element('small', { text: tapLabel(e) })));
+  }));
 }
 function tapReceiveScreen() {
   const draw = () => {
     const tap = state?.tap || {}, request = tap.request || {};
     if (tap.mode !== 'receive' && !tap.received) return;
     const got = !!tap.received;
+    const lastTap = (state?.tap_received || []).filter(e => e?.txid).at(-1), refused = got && lastTap && tapStatus(lastTap) === 'failed';
     const nodes = [
-      element('div', { class: 'tap-hero' }, element('strong', { class: 'tap-amount', text: `${request.amount || ''} NOID` }), element('small', { text: got ? 'Payment received' : 'Requested' })),
-      got ? element('div', { class: 'sheet-done' }, Payments.drawnCheck()) : element('div', { class: 'tap-code', id: 'tap-code' }, element('span', { text: 'Code' }), element('strong', { text: tap.code || '' })),
+      element('div', { class: 'tap-hero' }, element('strong', { class: 'tap-amount', text: `${request.amount || ''} NOID` }), element('small', { text: refused ? 'Not accepted' : got ? 'Payment received' : 'Requested' })),
+      refused ? '' : got ? element('div', { class: 'sheet-done' }, Payments.drawnCheck()) : element('div', { class: 'tap-code', id: 'tap-code' }, element('span', { text: 'Code' }), element('strong', { text: tap.code || '' })),
       got ? '' : tapStatusBlock(),
-      got ? element('p', { class: 'incoming-note' }, icon('nearby'), document.createTextNode('Received over Bluetooth · not confirmed. It isn’t in your balance until the network confirms it.'))
+      got ? (() => {
+        const last = (state?.tap_received || []).filter(e => e?.txid).at(-1), status = last ? tapStatus(last) : 'waiting';
+        return element('p', { class: `incoming-note tap-now ${status}`, id: 'tap-now', 'data-status': status }, icon(status === 'confirmed' ? 'check' : status === 'failed' ? 'close' : 'nearby'),
+          document.createTextNode(last ? tapLabel(last) : 'Received over Bluetooth · not confirmed. It isn’t in your balance until the network confirms it.'));
+      })()
           : element('p', { class: 'card-note', text: 'Their screen shows the same code. Keep this screen open until they approve.' }),
+      tapHistory(),
       element('button', { class: got ? 'primary-button' : 'outline-button', id: 'tap-receive-stop', text: got ? 'Done' : 'Cancel', onclick: () => run(null, async () => { tapView = null; $('modal').close(); state = await native('tap_stop'); render(); }) })];
-    modal(got ? 'Paid by tap.' : 'Hold the phones together.', nodes, 'GET PAID');
+    modal(refused ? 'Not accepted.' : got ? 'Paid by tap.' : 'Hold the phones together.', nodes, 'GET PAID');
   };
   tapView = draw; draw();
 }
@@ -1995,6 +2052,8 @@ async function reviewPayment(address, amount, invoiceId, button, useCached = !!s
         setTimeout(() => reviewPayment(address, review.send_max ? '' : amount, invoiceId, null, false, replacesTxid, !!review.send_max), 0);
         throw new Error('A new block arrived. Showing the payment again at the new block; nothing was signed.');
       }
+      // iOS 68: a saved balance from an earlier payment period can be refreshed through a nearby phone.
+      if (MeshUI.offers(error.message)) setTimeout(() => MeshUI.show(), 0);
       throw error;
     });
     // Tap to pay: once approved and signed, the payment is handed to the phone whose request was read.

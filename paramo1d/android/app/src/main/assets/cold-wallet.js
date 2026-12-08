@@ -101,15 +101,68 @@ const ColdWalletUI = (() => {
     });
   };
 
+  // ---- iOS 68 ColdSetup: the cold phone's setup steps, each with live checks; the next step opens once this one is ready ----
+  let setupStep = -1, understood = false;
+  const check = (ok, title, detail, warn = false) => element('li', { class: `cold-check${ok ? ' ok' : warn ? ' warn' : ''}` },
+    element('span', { class: 'cold-check-mark', 'aria-hidden': 'true', text: ok ? '✓' : warn ? '!' : '○' }),
+    element('span', { class: 'row-text' }, element('strong', { text: title }), detail ? element('small', { text: detail }) : ''));
+  function setupSteps() {
+    const c = cold();
+    const bt = c.bluetooth === 'off' ? 'Off' : c.bluetooth === 'on' ? 'On. Turn it off in Quick Settings.' : 'Can’t tell. Turn it off in Quick Settings.';
+    return [
+      { title: 'Recommended setup', lead: 'On Android, use a spare phone kept only for this. It needs the internet once, to install this app; the key is made later, after the phone is offline.',
+        checks: [check(true, 'Reset the phone and update Android', 'Settings, System, Reset options. Install the latest update while still online.'),
+          check(true, 'Install only this app', 'From Google Play, or the signed APK checked against SHA256SUMS. Add nothing else.'),
+          check(true, 'Go offline before opening it', 'Turn on Airplane mode and turn off Wi-Fi and Bluetooth, then open the app and create the wallet.'),
+          check(!c.used_online, c.used_online ? 'This phone has checked the chain online with this app' : 'No online use of the wallet found', c.used_online ? 'If its wallet was made while online, reset the phone and start again for a true cold wallet.' : '', !!c.used_online)],
+        ready: understood,
+        action: element('label', { class: 'check-option', id: 'cold-understood-row' }, (() => { const box = element('input', { type: 'checkbox', id: 'cold-understood' }); box.checked = understood; box.addEventListener('change', () => { understood = box.checked; box.blur(); draw(); }); return box; })(),
+          element('span', { text: c.used_online ? 'I understand, and I accept the risk of using a phone that has been online.' : 'I understand. A phone’s radios are switched off, not removed: below a dedicated hardware wallet, but the strongest option for NOID.' })) },
+      { title: 'Go fully offline', lead: 'Turn on Airplane mode, then turn off Wi-Fi and Bluetooth in Quick Settings.',
+        checks: [check(!c.network, 'Internet', c.network ? 'On. Turn on Airplane mode and turn off Wi-Fi.' : 'Off'), check(c.bluetooth === 'off', 'Bluetooth', bt)],
+        ready: !!c.offline },
+      { title: 'Screen lock', lead: 'The key is kept behind this phone’s screen lock.',
+        checks: [check(!!c.device_secure, 'Screen lock', c.device_secure ? 'Set' : 'Not set. Add a PIN, pattern or password in Android Settings, Security.')],
+        ready: !!c.device_secure },
+      { title: 'Wallet and paper backup', lead: 'Create a new wallet here while offline, or restore one from its master key, from any Parano1d World wallet. Then confirm the paper backup.',
+        checks: [check(!!c.has_wallet, 'Wallet on this phone', c.has_wallet ? 'On this phone' : 'Create or restore it from the start screen while offline.'),
+          check(!!c.backed_up, 'Paper backup confirmed', c.backed_up ? 'Confirmed' : 'Open the backup and confirm the key.')],
+        ready: !!c.has_wallet && !!c.backed_up,
+        action: c.has_wallet && !c.backed_up ? element('button', { class: 'outline-button', id: 'cold-open-backup', text: 'Open backup', onclick: () => { $('modal').close(); WalletSetup.open('backup'); } }) : '' },
+      { title: 'Key passphrase', lead: 'Required on a cold phone. It seals the key a second time; you type it to unlock and before every signature.',
+        checks: [check(!!c.sealed, 'Key passphrase', c.sealed ? 'On' : 'Not set yet')],
+        ready: !!c.sealed, action: c.sealed ? '' : sealSetup() },
+      { title: 'Ready to go cold', lead: 'This phone will show only cold signing and stay in Offline mode. You can leave cold mode later while offline.',
+        checks: [check(!!c.offline, 'Offline', ''), check(!!c.device_secure, 'Screen lock', ''), check(!!c.backed_up, 'Paper backup', ''), check(!!c.sealed, 'Key passphrase', '')],
+        ready: !!c.offline && !!c.device_secure && !!c.backed_up && !!c.sealed,
+        action: coldButton({ class: 'primary-button', id: 'cold-be-signer', text: 'Make this the cold phone', disabled: !(c.offline && c.device_secure && c.backed_up && c.sealed) || busy, onclick: e => act(e.currentTarget, 'cold_role', { role: 'signer' }) }) },
+    ];
+  }
+  function setup() {
+    const all = setupSteps(), i = Math.max(0, Math.min(setupStep, all.length - 1)), s = all[i];
+    const back = element('button', { class: 'outline-button', id: 'cold-setup-back', text: i === 0 ? 'Cancel' : 'Back', onclick: () => { setupStep = i === 0 ? -1 : i - 1; problem = ''; draw(); } });
+    const next = i < all.length - 1 ? coldButton({ class: 'primary-button', id: 'cold-setup-next', text: 'Next', disabled: !s.ready, onclick: () => { setupStep = i + 1; problem = ''; draw(); } }) : '';
+    return [
+      element('div', { class: 'cold-setup-progress', 'aria-label': `Step ${i + 1} of ${all.length}` }, ...all.map((_, k) => element('span', { class: k < i ? 'done' : k === i ? 'current' : '' }))),
+      element('p', { class: 'eyebrow', id: 'cold-setup-step', text: `STEP ${i + 1} OF ${all.length}` }),
+      element('h3', { class: 'cold-setup-title', text: s.title }),
+      element('p', { class: 'card-note', text: s.lead }),
+      element('ul', { class: 'cold-checks', id: 'cold-setup-checks' }, ...s.checks),
+      s.action || '',
+      ...message(),
+      element('div', { class: 'cold-setup-nav' }, back, next)];
+  }
+
   function intro() {
+    if (setupStep >= 0) return setup();
     const canSign = !!cold().offline && !state?.watch_only && !!state?.profile;
     return [
       element('p', { text: 'Keep savings on a spare phone that never goes online. It signs payments by QR code; your everyday phone sends them.' }),
       element('p', { class: 'card-note', text: 'The key never leaves the cold phone and never appears in a QR code.' }),
       steps('On the spare phone', ['Reset the phone and install this app. Don’t create a wallet yet.', 'Turn on Airplane mode. Turn off Wi-Fi and Bluetooth. Keep it that way.', 'Create the wallet now, offline, and write down its master key on paper.', 'Open More, Cold wallet and choose “This is the cold phone”, then set its key passphrase.']),
       steps('On your everyday phone', ['Open More, Cold wallet and choose “Watch a cold wallet”.', 'Scan the address code the cold phone shows.', 'To send: prepare the payment here, scan it with the cold phone, approve there, then scan its answer here.']),
-      coldButton({ class: 'primary-button', id: 'cold-be-signer', text: 'This is the cold phone', disabled: !canSign, onclick: e => act(e.currentTarget, 'cold_role', { role: 'signer' }) }),
-      canSign ? '' : element('p', { class: 'cold-problem', text: 'To choose this, the phone must be offline: Airplane mode on, Wi-Fi and Bluetooth off.' }),
+      coldButton({ class: 'primary-button', id: 'cold-setup-start', text: 'This is the cold phone', disabled: !!state?.watch_only, onclick: () => { setupStep = 0; understood = false; problem = ''; draw(); } }),
+      element('p', { class: 'card-note', text: canSign ? 'Next: the setup steps, each checked on this phone.' : 'Next: the setup steps. This phone must be offline before it can sign: Airplane mode on, Wi-Fi and Bluetooth off.' }),
       element('button', { class: 'outline-button', id: 'cold-be-watcher', text: 'Watch a cold wallet', onclick: e => act(e.currentTarget, 'cold_role', { role: 'watch' }) }),
       element('p', { class: 'card-note', text: 'A phone’s radios are switched off, not removed, so this is below a dedicated hardware wallet. It is the strongest option available for NOID.' }),
       cold().sealed ? sealRemove() : '', ...message()];
@@ -219,7 +272,7 @@ const ColdWalletUI = (() => {
     // Keep what someone is typing when the state refreshes.
     const typing = document.activeElement && $('modal').contains(document.activeElement) && document.activeElement.tagName === 'INPUT';
     if (typing) return;
-    const key = JSON.stringify([cold(), problem, note, !!state?.offline, state?.chain?.height || 0]);
+    const key = JSON.stringify([cold(), problem, note, !!state?.offline, state?.chain?.height || 0, setupStep, understood]);
     if (key === lastKey && $('modal').open && $('modal').dataset.kind === 'COLD WALLET') return; // nothing changed: keep the moving code running
     lastKey = key;
     modal('Cold wallet', nodes, 'WALLET'); $('modal').dataset.kind = 'COLD WALLET';

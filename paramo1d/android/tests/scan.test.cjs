@@ -74,7 +74,7 @@ const { bridge, server } = require('./ui.test.cjs');
     if (await page.locator('#modal').evaluate(m => m.open)) await page.locator('#close-modal').click();
 
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
-    await page.locator('#modal-content .settings-row', { hasText: 'Wallet' }).first().click(); // the design notes: Allow screenshots is under Wallet
+    await page.locator('#settings-security').click(); // iOS 68: Allow screenshots is under Security
     const capture = page.getByRole('switch', { name: 'Allow screenshots', exact: true });
     assert.equal(await capture.getAttribute('aria-checked'), 'false');
     await capture.click();

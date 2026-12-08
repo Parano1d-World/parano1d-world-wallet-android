@@ -234,6 +234,7 @@ async function main() {
     await page.locator('#vpn-switch').click();
     await page.waitForFunction(() => document.getElementById('vpn-switch').getAttribute('aria-checked') === 'false');
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    await page.locator('#settings-look').click(); // iOS 68: Look and device › Appearance
     await page.locator('#modal-content .settings-row', { hasText: 'Appearance' }).click(); // the design notes: Appearance is a list
     await page.locator('#look-dark').click();
     await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark');
@@ -242,6 +243,7 @@ async function main() {
     await page.screenshot({ path: path.join(output, 'community-dark-mobile.png') });
     assert.equal(await page.locator('body').evaluate(e => e.scrollWidth <= innerWidth), true);
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    await page.locator('#settings-look').click();
     await page.locator('#modal-content .settings-row', { hasText: 'Appearance' }).click();
     assert.equal(await page.locator('#look-dark').getAttribute('aria-checked'), 'true');
     await page.locator('#look-light').click();
@@ -307,13 +309,13 @@ async function main() {
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
     await page.screenshot({ path: path.join(output, 'settings-small.png') });
     const category = (name) => page.locator('#modal-content .settings-row', { hasText: name }).first().click(); // the design notes: category pages
-    await category('Wallet');
+    await category('Security'); // iOS 68: App lock is under Security
     await page.getByRole('switch', { name: 'App lock', exact: true }).waitFor();
     assert.equal(await page.locator('#paranoid-switch').count(),1);
-    await page.locator('.settings-back').click(); await category('Network');
+    await page.locator('.settings-back').click(); await category('Privacy and network'); await page.locator('#modal-content .settings-row:has(strong:text-is("Network"))').click();
     await page.locator('#device-node-card').getByText('On-device node',{exact:true}).waitFor();
     assert.equal(await page.getByText('Delivery relays · one HTTPS address per line', { exact: true }).isVisible(), false);
-    await page.locator('.settings-back').click(); await category('Notifications');
+    await page.evaluate(() => openSettingsPage('home')); await category('Wallet'); await page.locator('#modal-content .settings-row:has(strong:text-is("Notifications"))').click();
     assert.equal(await page.getByRole('switch',{name:'Receive with screen off',exact:true}).getAttribute('aria-checked'),'true');
 
     await page.locator('#close-modal').click();

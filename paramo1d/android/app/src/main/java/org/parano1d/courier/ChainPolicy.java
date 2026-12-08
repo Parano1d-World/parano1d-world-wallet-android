@@ -14,7 +14,7 @@ final class ChainPolicy {
      *  (full sync); Android allows a little more for the send and plan steps on slower phones. */
     static long deadlineMs(String op) {
         switch (op == null ? "" : op) {
-            case "sync": case "asset_sync": return 15 * 60_000L;
+            case "sync": case "asset_sync": case "mesh_install": case "mesh_export": return 15 * 60_000L;
             case "payment_send": case "asset_send_approve": case "asset_send_retry": case "broadcast_send":
             case "payment_preview": case "asset_send_prepare": case "broadcast_preview": return 2 * 60_000L;
             default: return 3 * 60_000L;

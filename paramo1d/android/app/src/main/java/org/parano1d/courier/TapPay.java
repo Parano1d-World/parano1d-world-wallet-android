@@ -58,7 +58,7 @@ final class TapPay {
     static final UUID PAYMENT = UUID.fromString("65D68A2D-F65A-4A18-AC79-D9DC654AE122");
     /** About phones held together (back to back), with a little room for cases and different radios. */
     static final int TOUCH_RSSI = -55, CLEAR_MARGIN_DB = 8;
-    static final int ATT_UNLIKELY = 0x0E, ATT_INVALID_OFFSET = 0x07;
+    static final int ATT_UNLIKELY = 0x0E, ATT_INVALID_OFFSET = 0x07, ATT_BUSY = 0x11; // 0x11: insufficient resources (an iPhone still checking)
     static final long REQUEST_LIFETIME_MS = 10 * 60_000L, CONNECT_TIMEOUT_MS = 8_000L;
 
     interface Listener {
@@ -143,7 +143,7 @@ final class TapPay {
     void receive(JSONObject request) throws Exception {
         requireBluetooth();
         stop();
-        final byte[] bytes = request.toString().getBytes(StandardCharsets.UTF_8);
+        final byte[] bytes = ColdQR.canonical(request).getBytes(StandardCharsets.UTF_8); // sorted keys, as the iPhone serves it (iOS 67)
         if (bytes.length > 512) throw new Exception("Your name is too long for a tap request.");
         worker.execute(() -> {
             this.request = request; this.requestBytes = bytes; received = null; mode = "receive";
@@ -195,6 +195,7 @@ final class TapPay {
     private void paymentPiece(BluetoothDevice device, int requestId, BluetoothGattCharacteristic characteristic, boolean prepared, int offset, byte[] value) {
         String address = device.getAddress();
         if (!"receive".equals(mode) || prepared || offset != 0 || characteristic == null || !PAYMENT.equals(characteristic.getUuid()) || value == null || value.length > 512) { respond(device, requestId, ATT_UNLIKELY, 0, null); return; }
+        if (received != null) { respond(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null); return; } // a repeat after success: already have it
         try {
             NearbyBle.FrameDecoder decoder = streams.computeIfAbsent(address, k -> new NearbyBle.FrameDecoder());
             List<byte[]> frames = decoder.feed(value);
@@ -326,6 +327,8 @@ final class TapPay {
     }
     private void written(BluetoothGatt g, int code) {
         if (g != gatt || outgoing == null) return;
+        // An iPhone answers "insufficient resources" while it is still checking the payment: send the same piece again shortly.
+        if (code == ATT_BUSY) { outPending = 0; worker.schedule(this::pump, 500, TimeUnit.MILLISECONDS); return; }
         if (code != BluetoothGatt.GATT_SUCCESS) {
             boolean last = outOffset + outPending >= outgoing.length;
             outgoing = null; outPending = 0;

@@ -143,7 +143,8 @@ async function extras(page) {
     await page.waitForFunction(() => /NOID \$0\.0943/.test(document.getElementById('noid-price')?.textContent || ''));
     await page.screenshot({ path: path.join(output, 'price-home-mobile.png') });
     await page.locator('#settings-button').click();
-    await page.locator('#modal-content .settings-row', { hasText: 'Network' }).first().click(); // the design notes: Live USD sits under Network
+    await page.locator('#settings-privacynet').click(); // iOS 68: Privacy and network › Network
+    await page.locator('#modal-content .settings-row:has(strong:text-is("Network"))').click(); // the design notes: Live USD sits under Network
     await page.locator('#modal-content').getByText('Live USD estimates').waitFor();
     const settings = await page.locator('#modal-content').innerText();
     assert.match(settings, /Updated \d/);

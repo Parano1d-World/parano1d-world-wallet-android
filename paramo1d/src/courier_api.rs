@@ -146,6 +146,19 @@ pub fn dispatch(request: &Value) -> Result<Value> {
                 json!({"signature":identity.read_authorization(text(request,"path")?,clock),"time_ms":clock.to_string()}),
             )
         }
+        "forget_auth" => {
+            // "Delete my data" (iOS 73): signs only /v1/chat/forget/<this phone's own chat identity>, the request to
+            // hide its public posts and drop its alert registration. Any other identity is refused.
+            let seed = seed(request)?;
+            let identity = Identity::from_seed(&seed);
+            let own = identity.contact("Local".into(), String::new())?;
+            if let Some(target) = request.get("target").filter(|v| !v.is_null()) {
+                ensure!(target.as_str() == Some(own.id.as_str()), "Invalid forget target");
+            }
+            let clock = now(request)?;
+            let path = format!("/v1/chat/forget/{}", own.id);
+            Ok(json!({"id":own.id,"path":path,"signature":identity.read_authorization(&path,clock),"time_ms":clock.to_string()}))
+        }
         "amount" => Ok(
             json!({"micronoid":paramo1d_courier::amount_micronoid(text(request,"amount")?)?.to_string()}),
         ),
@@ -803,5 +816,26 @@ mod ios_master_key_tests {
         let second = dispatch(&serde_json::json!({"op":"account_address","seed_hex":seed,"index":1})).unwrap();
         assert_eq!(second["address"], derive_address(&spend_secret(&[7u8; 32], 1)).to_bech32());
         assert!(dispatch(&serde_json::json!({"op":"account_address","seed_hex":seed,"index":100001})).is_err());
+    }
+}
+
+#[cfg(test)]
+mod forget_tests {
+    use super::*;
+    const NOW: u64 = 1_765_000_000_000;
+    #[test]
+    fn forget_authorization_signs_only_the_own_identity() {
+        let seed = "01".repeat(32);
+        let own = Identity::from_seed(&[1; 32]).contact("Local".into(), String::new()).unwrap();
+        for target in [Value::Null, json!(own.id.clone())] {
+            let result = dispatch(&json!({"op":"forget_auth","seed_hex":seed,"target":target,"now_ms":NOW})).unwrap();
+            let path = format!("/v1/chat/forget/{}", own.id);
+            assert_eq!(result["path"], path);
+            assert_eq!(result["id"], own.id);
+            paramo1d_courier::verify_read(&own.id, &path, NOW, result["signature"].as_str().unwrap(), NOW).unwrap();
+        }
+        for bad in [json!("cd".repeat(32)), json!("../inbox"), json!(7)] {
+            assert!(dispatch(&json!({"op":"forget_auth","seed_hex":seed,"target":bad,"now_ms":NOW})).is_err());
+        }
     }
 }

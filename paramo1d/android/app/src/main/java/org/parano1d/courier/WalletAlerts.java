@@ -86,6 +86,39 @@ final class WalletAlerts {
             .setLocalOnly(true).build());
     }
 
+    /** iOS 69: a tap payment the network refused, or that never reached it, is always reported (no switch hides it). */
+    static void tapFailed(Context context, String micronoid, String txid) {
+        String amount; try { amount = noid(new BigInteger(micronoid)) + " NOID"; } catch (Exception unknown) { amount = "A tap payment"; }
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        if (manager == null || !manager.areNotificationsEnabled()) return;
+        manager.createNotificationChannel(new NotificationChannel(CHANNEL, "Wallet activity", NotificationManager.IMPORTANCE_DEFAULT));
+        Intent intent = new Intent(context, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        PendingIntent open = PendingIntent.getActivity(context, 7, intent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        String body = TapFollow.FAILED_NOTE + " (" + amount + " · " + shortTx(txid) + ")";
+        manager.notify(Math.floorMod(("tap-failed-" + txid).hashCode(), 1_000_000) + 2_000_000, new Notification.Builder(context, CHANNEL)
+            .setSmallIcon(R.drawable.ic_message).setContentTitle("Tap payment not accepted").setContentText(body)
+            .setStyle(new Notification.BigTextStyle().bigText(body)).setContentIntent(open).setAutoCancel(true).setLocalOnly(true).build());
+    }
+    /** A tap payment reported as not accepted (time limit) that confirmed later: always told, so a second payment can be refunded. */
+    static void tapConfirmedLate(Context context, String micronoid, String txid) {
+        String amount; try { amount = noid(new BigInteger(micronoid)) + " NOID"; } catch (Exception unknown) { amount = "A tap payment"; }
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        if (manager == null || !manager.areNotificationsEnabled()) return;
+        manager.createNotificationChannel(new NotificationChannel(CHANNEL, "Wallet activity", NotificationManager.IMPORTANCE_DEFAULT));
+        Intent intent = new Intent(context, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        PendingIntent open = PendingIntent.getActivity(context, 7, intent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        String body = amount + " (" + shortTx(txid) + "): " + TapFollow.LATE_NOTE;
+        manager.notify(Math.floorMod(("tap-late-" + txid).hashCode(), 1_000_000) + 2_000_000, new Notification.Builder(context, CHANNEL)
+            .setSmallIcon(R.drawable.ic_message).setContentTitle("Tap payment confirmed late").setContentText(body)
+            .setStyle(new Notification.BigTextStyle().bigText(body)).setContentIntent(open).setAutoCancel(true).setLocalOnly(true).build());
+    }
+    /** iOS 69: a tap payment confirmed on the network; only with the "NOID received" alert on. */
+    static void tapConfirmed(Context context, String micronoid, String txid, boolean appVisible) {
+        if (!on(context, BALANCE)) return;
+        String amount; try { amount = noid(new BigInteger(micronoid)) + " NOID"; } catch (Exception unknown) { amount = "A tap payment"; }
+        post(context, "tap-confirmed-" + txid, "Tap payment confirmed", amount + " received by tap is confirmed on the network.", appVisible);
+    }
+
     // ---- formatting (shared by every alert) ----
     static String shortAddress(String a) { return a == null || a.length() <= 12 ? String.valueOf(a) : a.substring(0, 6) + "…" + a.substring(a.length() - 4); }
     static String shortTx(String t) { return t == null || t.length() <= 12 ? String.valueOf(t) : t.substring(0, 6) + "…" + t.substring(t.length() - 4); }

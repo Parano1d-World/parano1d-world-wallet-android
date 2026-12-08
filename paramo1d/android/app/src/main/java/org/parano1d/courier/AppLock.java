@@ -58,7 +58,8 @@ final class AppLock {
     boolean needsUnlock() {
         boolean wallet = new File(activity.getFilesDir(), "identity.pmc").isFile();
         // An app PIN or password (iOS app lock) locks the wallet even when the phone has no screen lock.
-        if (!wallet || !MainActivity.hasWalletKey() || AppCode.erased(activity) || !(AppCode.isSet(activity) || enabled(activity))) return false;
+        // Build 170: a wallet in the vault always needs an unlock, as on iOS (every key read needs the user).
+        if (!wallet || !MainActivity.hasWalletKey() || AppCode.erased(activity) || !(AppCode.isSet(activity) || enabled(activity) || MainActivity.vaultInUse())) return false;
         if (!open) return true;
         long period = awaySeconds(activity) * 1000L, now = SystemClock.elapsedRealtime();
         if (awayAt != 0) return period == 0 || now - awayAt >= period;
@@ -113,8 +114,11 @@ final class AppLock {
         if (authenticating && signal == null) complete(attempt, result == Activity.RESULT_OK);
         return true;
     }
+    /** When a fingerprint or the screen lock last succeeded (the vault key is usable for 30 s after it). */
+    static volatile long authenticatedAt;
     private void complete(long current, boolean success) {
         if (current != attempt || !authenticating) return;
+        if (success) authenticatedAt = SystemClock.elapsedRealtime();
         Runnable callback = success ? approved : cancelled;
         authenticating = false; approved = null; cancelled = null; signal = null; prompt = null;
         android.util.Log.i("Paramo1dUnlock", success ? "Authentication accepted" : "Authentication cancelled");

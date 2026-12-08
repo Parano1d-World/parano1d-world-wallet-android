@@ -248,8 +248,24 @@ fn save_view(
     temporary.persist(path).map_err(|e| e.error)?;
     Ok(())
 }
+/// Mesh refresh (Android, iOS 68 parity): coin proofs carried by a nearby phone. The node engine's `mesh_import` has
+/// already verified and installed the chain they came with; here they are checked again against that locally verified
+/// chain and saved as this wallet's offline view. Never fetched from a network.
+fn mesh_proofs(args: &Value, address: Address) -> Result<Option<Vec<Proof>>> {
+    let Some(list) = args.get("mesh_proofs").filter(|v| !v.is_null()) else { return Ok(None) };
+    ensure!(args["use_cached"].as_bool() != Some(true), "Invalid mesh refresh request");
+    let proofs: Vec<Proof> = serde_json::from_value(list.clone()).context("The nearby phone's coin proofs are damaged")?;
+    ensure!(!proofs.is_empty() && proofs.len() <= 513, "The nearby phone's coin proofs are damaged");
+    let owner = address.to_bech32();
+    ensure!(
+        proofs.iter().all(|p| p.height == proofs[0].height && p.slots.iter().all(|s| s.empty || s.owner == owner)),
+        "The nearby phone's coin proofs list another wallet's coin"
+    );
+    Ok(Some(proofs))
+}
 fn view(args: &Value, address: Address) -> Result<(Boundary, BTreeMap<u32, SlotValue>, u64)> {
-    if crate::peer_wallet::enabled(args) && args["use_cached"].as_bool() != Some(true) {
+    let mesh = mesh_proofs(args, address)?;
+    if mesh.is_none() && crate::peer_wallet::enabled(args) && args["use_cached"].as_bool() != Some(true) {
         let wallet = crate::peer_wallet::fetch_wallet(args, address)?;
         let bundle = crate::courier_api::accepted_bundle(&directory(args)?)?;
         let epoch =
@@ -275,7 +291,9 @@ fn view(args: &Value, address: Address) -> Result<(Boundary, BTreeMap<u32, SlotV
         return Ok((boundary, wallet.slots, wallet.header.height));
     }
     let mut checkpoint = None;
-    let proofs = if args["use_cached"].as_bool() == Some(true) {
+    let proofs = if let Some(proofs) = mesh.clone() {
+        proofs
+    } else if args["use_cached"].as_bool() == Some(true) {
         ensure!(
             view_file(args, "wallet-view.json")?.is_file(),
             "Connect once and select Check balance to prepare this phone for offline payments"
@@ -325,8 +343,9 @@ fn view(args: &Value, address: Address) -> Result<(Boundary, BTreeMap<u32, SlotV
             proof,
         )
     } else {
-        let fresh =
-            args["use_cached"].as_bool() != Some(true) && !crate::peer_wallet::enabled(args);
+        let fresh = mesh.is_none()
+            && args["use_cached"].as_bool() != Some(true)
+            && !crate::peer_wallet::enabled(args);
         let mut boundary = boundary(args, fresh)?;
         let mut file = File::open(boundary.bundle.join("headers.bin"))?;
         let proof = crate::headers::read_header(&mut file, proof_height)?;
@@ -339,6 +358,9 @@ fn view(args: &Value, address: Address) -> Result<(Boundary, BTreeMap<u32, SlotV
         proof_height <= boundary.header.height,
         "Wallet data is ahead of the verified chain; synchronize and retry"
     );
+    if mesh.is_some() {
+        require_current_payment_epoch(boundary.header.height, proof_height)?;
+    }
     let mut slots = BTreeMap::new();
     for proof in &proofs {
         // The independently checked header prefix binds the original snapshot.
@@ -458,7 +480,8 @@ pub fn synchronize(args: &Value) -> Result<Value> {
         Some(text) => Address::parse(text).map_err(|e| anyhow::anyhow!("Invalid watch address: {e}"))?,
         None => noid_poseidon2b::primitives::derive_address(&crate::courier_api::spend_secret(&secret, account(args)?)),
     };
-    let hint = wallet_change_hint(args, address)?;
+    // A mesh refresh never asks the network for a change hint.
+    let hint = if args.get("mesh_proofs").is_some_and(|v| !v.is_null()) { None } else { wallet_change_hint(args, address)? };
     if hint == Some(WalletHint::Unchanged) {
         return Ok(json!({"deferred":true}));
     }
@@ -987,6 +1010,19 @@ mod tests {
         assert_eq!(select_inputs(&[5000, 3000], 6000, false, true, fee).unwrap(), (2, 8000, 1020, 6000, false));
     }
 
+    #[test]
+    fn mesh_proofs_are_checked_before_use() {
+        let owner = noid_poseidon2b::primitives::derive_address(&crate::courier_api::spend_secret(&[7; 32], 0));
+        let other = noid_poseidon2b::primitives::derive_address(&crate::courier_api::spend_secret(&[8; 32], 0));
+        let slot = |o: Address| json!({"slot_index":1,"value":5,"creation_id":1,"owner":o.to_bech32(),"empty":false});
+        let proof = |s: Value| json!({"height":10,"block_hash":"00","state_root":"00","log_slots":4,"slots":[s],"siblings":[]});
+        assert!(mesh_proofs(&json!({}), owner).unwrap().is_none());
+        assert_eq!(mesh_proofs(&json!({"mesh_proofs":[proof(slot(owner))]}), owner).unwrap().unwrap().len(), 1);
+        assert!(mesh_proofs(&json!({"mesh_proofs":[proof(slot(other))]}), owner).is_err());
+        assert!(mesh_proofs(&json!({"mesh_proofs":[proof(slot(owner))],"use_cached":true}), owner).is_err());
+        assert!(mesh_proofs(&json!({"mesh_proofs":[]}), owner).is_err());
+        assert!(mesh_proofs(&json!({"mesh_proofs":[{"height":10}]}), owner).is_err());
+    }
     #[test]
     fn payment_epoch_guard_covers_boundary_and_stale_peers() {
         assert!(require_current_payment_epoch(142, 143).is_ok());

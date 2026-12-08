@@ -132,7 +132,7 @@ const calls = (page, op) => page.evaluate((o) => testCalls.filter(c => c.op === 
     await page.locator('#app-code-input').fill('583920'); await page.locator('#app-code-continue').click();
     await page.locator('#app-code-setup').waitFor({ state: 'hidden' });
     assert.equal(await page.evaluate(() => window.testCode), '583920');
-    await page.evaluate(() => openSettingsPage('wallet'));
+    await page.evaluate(() => openSettingsPage('security'));
     assert.match(await page.locator('#app-code-row').innerText(), /Change app 6-digit PIN/);
     await page.locator('#erase-ten-row [role="switch"]').click();
     assert.match(await modalText(page), /tenth confirmed wrong app PIN\/password entry deletes the local wallet key/);
@@ -160,7 +160,7 @@ const calls = (page, op) => page.evaluate((o) => testCalls.filter(c => c.op === 
     checks.push('offline mode: Network toggle, Home chip "Offline mode", Update balance disabled');
 
     // Auto-lock: Wallet › Auto-lock with the iOS choices.
-    await page.evaluate(() => openSettingsPage('wallet'));
+    await page.evaluate(() => openSettingsPage('security'));
     assert.match(await page.locator('#auto-lock-row').innerText(), /Auto-lock[\s\S]*1 minute/);
     assert.equal(await page.locator('#lock-now').count(), 1);
     await page.locator('#auto-lock-row').click();
@@ -249,7 +249,7 @@ const calls = (page, op) => page.evaluate((o) => testCalls.filter(c => c.op === 
     checks.push('quiet planning (iOS 230): one saved-data plan after typing, reused only when everything matches');
 
     // iOS 230 item 4: large-payment pause, off by default; the hold shows Cancel and says nothing is signed.
-    await page.evaluate(() => openSettingsPage('wallet'));
+    await page.evaluate(() => openSettingsPage('security'));
     assert.match(await modalText(page), /LARGE PAYMENTS[\s\S]*Pause before large payments[\s\S]*wait 10 seconds so you can cancel/i);
     assert.equal(await page.locator('#large-payments-threshold').count(), 0, 'off by default: no amount field');
     await page.locator('#large-payments-row [role="switch"]').click();
@@ -436,7 +436,7 @@ const calls = (page, op) => page.evaluate((o) => testCalls.filter(c => c.op === 
     assert.match(await modalText(page), /This is not proof that the contact controls the address\./);
     await shot(page, 'contact-nfts');
     // Master key and backup: reveal after the screen lock, write down, verify.
-    await page.evaluate(() => openSettingsPage('wallet'));
+    await page.evaluate(() => openSettingsPage('security'));
     await page.locator('#master-key-row').click();
     await page.locator('#onboarding:not([hidden])').waitFor();
     assert.match(await page.locator('#onboarding').innerText(), /Your recovery backup\./);
@@ -684,6 +684,7 @@ const calls = (page, op) => page.evaluate((o) => testCalls.filter(c => c.op === 
       // Cancel changes nothing, Stop and Start-and-stop exclusive, turning off asks nothing, app-only section without the car screen.
       const pv = await open(browser, 'store', errors);
       await pv.evaluate(() => showSettings());
+      await pv.locator('#settings-look').click(); // iOS 68: Look and device › Voice & car
       await pv.locator('#settings-voice').click();
       await pv.locator('#voice-mining_status').waitFor();
       for (const k of ['mining_status', 'mining_stop', 'mining_start_stop']) assert.equal(await pv.locator(`#voice-${k} .connection-toggle`).getAttribute('aria-checked'), 'false', `${k} off by default`);
@@ -932,9 +933,14 @@ const calls = (page, op) => page.evaluate((o) => testCalls.filter(c => c.op === 
       checks.push('iOS 61 public room: you can’t block yourself');
 
       await pg.evaluate(() => { window.testCold = { offline: false, network: true, bluetooth: 'on' }; ColdWalletUI.show(); });
-      await pg.waitForSelector('#cold-be-signer');
-      assert.equal(await pg.locator('#cold-be-signer').isDisabled(), true, 'an online phone can’t become the signer');
+      await pg.waitForSelector('#cold-setup-start');
       assert.match(await modalText(pg), /Airplane mode on, Wi-Fi and Bluetooth off/);
+      // iOS 68 setup steps: an online phone can't pass "Go fully offline", so it can't become the signer.
+      await pg.locator('#cold-setup-start').click();
+      await pg.locator('#cold-understood').check(); await pg.locator('#cold-setup-next').click();
+      await pg.waitForFunction(() => document.querySelector('#cold-setup-step')?.textContent === 'STEP 2 OF 6');
+      assert.equal(await pg.locator('#cold-setup-next').isDisabled(), true, 'an online phone can’t pass the offline step');
+      await pg.locator('#cold-setup-back').click(); await pg.locator('#cold-setup-back').click();
       await pg.locator('#cold-be-watcher').click();
       await pg.waitForSelector('#cold-scan-address');
       await pg.evaluate(() => { const v = JSON.parse(JSON.stringify(state)); window.testState.cold = v.cold = { role: 'watch', watched: 'o1coldfixture', balance: { amount: '12.5', height: 371040 },
@@ -983,8 +989,8 @@ const calls = (page, op) => page.evaluate((o) => testCalls.filter(c => c.op === 
       checks.push('iOS 61/65 cold wallet: signer only offline, watcher shows balance and the looping request code, Send everything, cold mode (banner, full-screen warning, Stop), already-signed warning');
       // iOS 65 review fixes 1 and 2: recent sends pruned when read; joined emoji kept unmarked.
       const fixes = await pg.evaluate(() => {
-        localStorage.setItem('send.recent.v1', JSON.stringify([{ to: 'old', amount: '1', at: Date.now() - 11 * 60000 }]));
-        const read = DuplicateSend.entries(); const left = localStorage.getItem('send.recent.v1');
+        state.recent_sends = [{ to: 'old', amount: '1', at: Date.now() - 11 * 60000 }];
+        const read = DuplicateSend.entries(); const left = localStorage.getItem('send.recent.v1'); // iOS 67: never kept in web storage
         return { read: read.length, left, family: TokenSafety.displayName('Fam 👨\u200D👩\u200D👧'), cook: TokenSafety.displayName('Cook 👩🏽\u200D🍳'), sneaky: TokenSafety.displayName('Moon\u200DDog') };
       });
       assert.deepEqual(fixes, { read: 0, left: null, family: 'Fam 👨\u200D👩\u200D👧', cook: 'Cook 👩🏽\u200D🍳', sneaky: 'MoonDog · hidden characters removed' });
@@ -1004,13 +1010,12 @@ const calls = (page, op) => page.evaluate((o) => testCalls.filter(c => c.op === 
       checks.push('iOS 63 fake-token marking: names and symbols that read like NOID are marked, hidden characters removed and noted');
       // iOS 63/259: duplicate-send guard (same cases as testDuplicateSendAsksOnlyWithinTenMinutes), then the real flow.
       const dup = await pg.evaluate(() => {
-        localStorage.removeItem('send.recent.v1'); const now = Date.now();
-        DuplicateSend.record('addr1', '1500000', now - 120000); const list = DuplicateSend.entries();
+        const now = Date.now(); state.recent_sends = [{ to: 'addr1', amount: '1500000', at: now - 120000 }]; const list = DuplicateSend.entries(now);
         return [DuplicateSend.match('addr1', '1500000', now, list)?.minutes, DuplicateSend.match('addr1', '1500001', now, list), DuplicateSend.match('addr2', '1500000', now, list),
           DuplicateSend.match('addr1', null, now, list), DuplicateSend.match('addr1', '1500000', now + 601000 - 120000 + 120000, list)];
       });
       assert.deepEqual(dup, [2, null, null, null, null]);
-      await pg.evaluate(() => { localStorage.removeItem('send.recent.v1'); DuplicateSend.record('o1' + 'd'.repeat(40), '2000000'); $('modal').close?.(); reviewPayment('o1' + 'd'.repeat(40), '2', '', null, true); });
+      await pg.evaluate(() => { const v = JSON.parse(JSON.stringify(state)); v.recent_sends = [{ to: 'o1' + 'd'.repeat(40), amount: '2000000', at: Date.now() - 5000 }]; paramo1dUpdate(v); $('modal').close?.(); reviewPayment('o1' + 'd'.repeat(40), '2', '', null, true); });
       await pg.waitForSelector('#duplicate-send-again');
       assert.match(await modalText(pg), /approved this exact amount to this address 1 min ago/);
       const before = (await calls(pg, 'payment_preview')).length;

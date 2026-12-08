@@ -64,7 +64,7 @@ window.Avatars = (() => {
   }
   function nftArt(node, hash, fallback) {
     fallback(node);
-    if (!hash || !/^[0-9a-f]{64}$/.test(hash) || state?.prefs?.external_media === false || state?.offline) return node;
+    if (!hash || !/^[0-9a-f]{64}$/.test(hash) || (typeof externalMedia === 'function' ? !externalMedia() : state?.prefs?.external_media === false) || state?.offline) return node;
     const want = hash; node.dataset.nft = hash;
     native('asset_media', { hash }).then((m) => {
       if (node.dataset.nft !== want || !m?.thumbnail) return;

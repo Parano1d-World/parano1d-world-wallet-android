@@ -37,4 +37,10 @@ public class TapPayTest {
             try { TapPay.parseRequest(bad.getBytes(StandardCharsets.UTF_8), now); fail(bad); } catch (Exception expected) { }
         }
     }
+
+    /** iOS 67 test vector: SHA-256("abc") starts 0xba7816bf (big-endian), mod 10000 = 2319. */
+    @Test public void matchCodeMatchesTheIphone() {
+        assertEquals("2319", TapPay.matchCode("abc"));
+        assertEquals(0x11, TapPay.ATT_BUSY); assertEquals(0x0E, TapPay.ATT_UNLIKELY);
+    }
 }
