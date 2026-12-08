@@ -13,6 +13,18 @@
     "noid_p2p/src/header_protocol.rs": "33dbf69b995cfb79be97f193a02b14c7050fd1301291dbb6555e46233a06e937",
     "noid_p2p/src/object_protocol.rs": "96ed77d84ae3e385ae2d6b3f49a04a46eed7ea6e12efdd614f86bb85d865336b",
     "noid_p2p/src/protocol.rs": "39739a70dd8e1b86e29302f9b7c034d73263f470b910c802c4db20ada5dcf44c",
-    "noid_chain/src/storage/mdbx_store.rs": "d6c0047a0dfb58d6cbd23cf1a773feeef69b0a40fc19d5848693c2784187ad41"
+    "noid_chain/src/storage/mdbx_store.rs": "d6c0047a0dfb58d6cbd23cf1a773feeef69b0a40fc19d5848693c2784187ad41",
+    "noid_p2p/Cargo.toml": "3607048bb56fa16d1d349ee4817f748b0b4ef8d37cc6b6e70bbfabb721b40ca9",
+    "noid_p2p/src/availability_codec.rs": "8a3e65e669fed1c443344f0467bac8d1efe9da662cdc75b27c0a1d9481de68cf",
+    "noid_p2p/src/fork_origin.rs": "61bf864002baeaf9111ba0fcf17a17192eb3489ed0dd491f33d82a96ccf4909c",
+    "noid_p2p/src/header_sync_codec.rs": "337f60f6be2a68d5de5f6a6951147a15b882ad1af01b5059ee438a9050187b85",
+    "noid_p2p/src/history_step_codec.rs": "2745cb4a08d3262417851348cd888c1edc568fadf13ad58b2db5e80caa564d9e",
+    "noid_p2p/src/manifest_page_codec.rs": "594fa439282cd1742173a8b07ad750ec9aeba8d460871f93800969de69b308f2",
+    "noid_p2p/src/mempool_sync_codec.rs": "90fea4d4cb95751be7e715df5d20f426258e9c1106a1bbe2863fded376c24149",
+    "noid_p2p/src/network.rs": "276a250d040b7aa04a560bc0effa84f4ae83648cd8fadd599a41a8cd6064872f",
+    "noid_p2p/src/network_profile.rs": "e1869012bb7b3eb1c47dc21ecfb44aedfc42f2ca05006108b87c38a746cc2757",
+    "noid_p2p/src/object_codec.rs": "e20a13e3447643a5893f050f8571ccd2929ffc698fa059e807b5dc5f75d8b020",
+    "noid_p2p/src/state_manifest_codec.rs": "3b532e89a6a1a6fdd287e307edf08641b8bcad6a45cca886c7814f1e6f7bce6c",
+    "noid_p2p/src/state_segment_codec.rs": "dedb4b324502c1625be3ae092f6ecf63414728b69b1b5221734f1f42890414c1"
   }
 }

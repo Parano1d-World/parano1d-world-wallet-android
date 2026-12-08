@@ -991,6 +991,11 @@ public final class MainActivity extends Activity {
                         .setNegativeButton("Use app code", getMainExecutor(), (d, w) -> code.requestFocus()).build()
                         .authenticate(biometric[0], getMainExecutor(), new android.hardware.biometrics.BiometricPrompt.AuthenticationCallback() {
                             @Override public void onAuthenticationSucceeded(android.hardware.biometrics.BiometricPrompt.AuthenticationResult result) { close.accept(true); }
+                            // iOS 75: after too many failed scans, say so plainly and offer the app code (not Android's raw text).
+                            @Override public void onAuthenticationError(int errorCode, CharSequence text) {
+                                if (errorCode != android.hardware.biometrics.BiometricPrompt.BIOMETRIC_ERROR_LOCKOUT && errorCode != android.hardware.biometrics.BiometricPrompt.BIOMETRIC_ERROR_LOCKOUT_PERMANENT) return;
+                                error.setText(AppLock.FINGERPRINT_LOCKED); error.setVisibility(android.view.View.VISIBLE); code.requestFocus();
+                            }
                         });
                 });
                 panel.addView(finger, new android.widget.LinearLayout.LayoutParams(-1, -2));
@@ -1108,7 +1113,8 @@ public final class MainActivity extends Activity {
                         if (op.equals("payment_preview")) clearGiftView(); // a fresh view; the send then uses the one this review made
                     } else if (op.equals("payment_send") && data.optJSONObject("pending_review") != null && data.getJSONObject("pending_review").has("gift_from")) throw new Exception("Payment review has changed");
                     // Like iOS: every send from the phone needs a fresh approval (fingerprint/phone screen lock or the app code).
-                    if (op.equals("payment_send")) { confirmUser("Send this payment"); largePaymentPause(data.optJSONObject("pending_review")); }
+                    // iOS 75: a payment approved before the tap (same amount, to the tapped phone, within 60 s) uses that approval once.
+                    if (op.equals("payment_send")) { if (!useTapApproval()) confirmUser("Send this payment"); largePaymentPause(data.optJSONObject("pending_review")); }
                     if (op.equals("asset_send_approve")) confirmUser("Send this token or NFT");
                     if (op.equals("payment_send") && WatchPolicy.confirmPhoneSends(MainActivity.this) && data.has("pending_review")) {
                         // Optional: approve phone sends on the Wear OS watch before anything is signed.
@@ -1456,6 +1462,7 @@ public final class MainActivity extends Activity {
         result.put("privacy", privacyView());
         result.put("key_passphrase", store != null && store.sealed());
         result.put("vault", new JSONObject().put("in_use", store != null && store.vaultInUse()).put("screen_lock", store != null && store.deviceWrapped()).put("app_code", store != null && store.codeWrapped()));
+        if (tapApproval != null && TapApproval.live(tapApproval, System.currentTimeMillis())) result.put("tap_approval", tapApproval);
         result.put("tap", tapState).put("tap_received", data.optJSONArray("tap_received") == null ? new JSONArray() : data.getJSONArray("tap_received"));
         long now=System.currentTimeMillis();
         JSONObject node=data.has("seed_hex")||watchMode()?nativeResult(new JSONObject().put("op","node_status")):new JSONObject();
@@ -1986,6 +1993,14 @@ public final class MainActivity extends Activity {
     }
     // ---- Tap to pay over Bluetooth (TapPay) ----
     private static volatile JSONObject tapState = new JSONObject();
+    /** iOS 75: the approval held for 60 seconds by "Approve and tap" (amount, times), or null. Never saved. */
+    private static volatile JSONObject tapApproval;
+    private static synchronized boolean useTapApproval() {
+        JSONObject found = tapState == null ? null : tapState.optJSONObject("found");
+        boolean ok = TapApproval.covers(tapApproval, found, data == null ? null : data.optJSONObject("pending_review"), System.currentTimeMillis());
+        if (ok) tapApproval = null; // one payment only
+        return ok;
+    }
     private static TapPay tapPay;
     private static synchronized TapPay tapPay() {
         if (tapPay == null) tapPay = new TapPay(application, new TapPay.Listener() {
@@ -2013,6 +2028,8 @@ public final class MainActivity extends Activity {
         java.math.BigInteger paid = java.math.BigInteger.ZERO; JSONArray outputs = preview.optJSONArray("outputs");
         for (int i = 0; outputs != null && i < outputs.length(); i++) if (outputs.getJSONObject(i).optString("address").equals(ownerAddress())) paid = paid.add(new java.math.BigInteger(outputs.getJSONObject(i).getString("amount_micronoid")));
         java.math.BigInteger asked = new java.math.BigInteger(WalletKeys.micronoid(request.getString("amount")));
+        // iOS 75: an "any amount" request ("0") takes any payment above zero to this wallet; the amount actually paid is recorded.
+        if (paid.signum() <= 0) return "This payment doesn't pay this wallet.";
         if (paid.compareTo(asked) < 0) return "That payment is less than you asked for. Nothing was accepted.";
         String txid = preview.getString("txid");
         JSONArray received = data.optJSONArray("tap_received"); if (received == null) { received = new JSONArray(); data.put("tap_received", received); }
@@ -3079,11 +3096,17 @@ public final class MainActivity extends Activity {
             case "tap_receive_start": {
                 // Owner, 5 Dec: tap to pay over Bluetooth only (no NFC entitlement or fees). The request carries this wallet's
                 // public address, the amount and the chat name; nothing secret.
+                // iOS 75: the amount may be left empty: it's sent as "0" ("any amount") and the payer chooses it. The optional
+                // note (up to 40) is shown to the payer in the request's name field.
                 requireTapPermission();
-                String amount = request.getString("amount"); WalletKeys.micronoid(amount);
-                if (new java.math.BigDecimal(amount).signum() <= 0) throw new Exception("Enter an amount.");
+                String amount = request.optString("amount", "0").trim(); if (amount.isEmpty()) amount = "0";
+                if (!amount.matches("[0-9]{1,12}(\\.[0-9]{1,6})?")) throw new Exception("Enter an amount above zero, or leave it empty for any amount.");
+                WalletKeys.micronoid(amount);
+                if (new java.math.BigDecimal(amount).signum() == 0) amount = "0";
+                String note = request.optString("note", "").trim().replaceAll("[\\p{Cntrl}]", " ");
+                if (note.length() > 40) note = note.substring(0, 40);
                 JSONObject tapRequest = new JSONObject().put("v", 1).put("type", "tap_request").put("request_id", randomHex(16)).put("address", ownerAddress())
-                    .put("amount", amount).put("name", data.getJSONObject("profile").optString("name")).put("created_ms", System.currentTimeMillis());
+                    .put("amount", amount).put("name", note).put("created_ms", System.currentTimeMillis());
                 tapPay().receive(tapRequest); tapState = new JSONObject().put("mode", "receive").put("status", "Starting Bluetooth…").put("request", tapRequest);
                 return view();
             }
@@ -3095,7 +3118,18 @@ public final class MainActivity extends Activity {
                 tapPay().deliver(packet.getString("intent_hex")); packet.put("tap_delivered", true); store.save(data);
                 return view();
             }
-            case "tap_stop": if (tapPay != null) tapPay.stop(); tapState = new JSONObject(); return view();
+            case "tap_stop": if (tapPay != null) tapPay.stop(); tapState = new JSONObject(); tapApproval = null; return view();
+            case "tap_approve": {
+                // iOS 75 "Approve and tap": a fresh approval now, held for 60 seconds for this amount and the next tap only.
+                if (watchMode()) throw new Exception("This is a watch-only address, so it can't send.");
+                String amount = request.getString("amount").trim();
+                String micro = WalletKeys.micronoid(amount);
+                TapApproval.make(micro, System.currentTimeMillis()); // refuses 0 or a malformed amount before asking
+                confirmUser("Approve paying " + new java.math.BigDecimal(amount).stripTrailingZeros().toPlainString() + " NOID by tap");
+                tapApproval = TapApproval.make(micro, System.currentTimeMillis());
+                return view();
+            }
+            case "tap_approval_cancel": tapApproval = null; return view();
             case "mesh_request_start": {
                 // "Refresh through a nearby phone": public chain facts and this wallet's public address only.
                 if (data.optBoolean("paranoid_mode")) throw new Exception("Refresh through a nearby phone is off in Parano1d mode: the nearby phone would look up this wallet's coins through a server.");
@@ -4729,7 +4763,11 @@ public final class MainActivity extends Activity {
             if (data == null) return;
             data.put("background_delivery", false).put("protected_route", false); store.save(data);
             if (protectedRoute) { connectionGeneration++; data.put("connection", new JSONObject().put("online", false)); nextInboxAttempt = 0; }
-            protectedRoute = false; core("route_set", new JSONObject()); tunnelCore(new JSONObject().put("op", "stop"));
+            // Stop the tunnel only if one was started: turning Background messages off with My VPN never on must not load
+            // the tunnel library at all (on the x86_64 emulator that load crashed the app with SIGILL).
+            boolean tunnelUsed = protectedRoute || tunnelStarting || (tunnelState != null && tunnelState.optBoolean("enabled"));
+            protectedRoute = false; core("route_set", new JSONObject());
+            if (tunnelUsed) tunnelCore(new JSONObject().put("op", "stop"));
             tunnelState = new JSONObject().put("enabled", false); publishView();
         } catch (Exception ignored) { } });
     }

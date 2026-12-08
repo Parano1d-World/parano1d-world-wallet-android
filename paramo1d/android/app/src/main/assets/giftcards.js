@@ -121,8 +121,12 @@ const GiftCardsUI = (() => {
     if (made) return madeCard();
     let design = GiftThemes.DEFAULT, usd = 25, otherNoid = false, twoStep = true, usdPerNoid = null, priceLoaded = false, messageEdited = false;
     const preview = element('div', { class: 'gc-preview', id: 'gc-sample' });
-    const amount = field('Amount (NOID)', { placeholder: '25' }); amount.input.inputMode = 'decimal'; amount.input.id = 'gc-amount';
-    const other = field('Amount (dollars)', { placeholder: '$40' }); other.input.inputMode = 'decimal'; other.input.id = 'gc-other-usd';
+    // iOS 75: the Send-style amount under Other (NOID: pay style with what's available; USD: dollars, still showing
+    // what's available). For / From / Message stay, since they print on the card, in the soft note style.
+    const amountEntry = AmountEntry.create({ mode: 'pay', label: 'Amount (NOID)', id: 'gc-amount', placeholder: '25' });
+    const otherEntry = AmountEntry.create({ mode: 'receive', unit: 'USD', label: 'Amount (dollars)', id: 'gc-other-usd', placeholder: '40', showsAvailable: true });
+    const amount = { label: amountEntry.node, input: amountEntry.input }, other = { label: otherEntry.node, input: otherEntry.input };
+    const chipAvailable = element('small', { class: 'amount-entry-available', id: 'gc-available', text: AmountEntry.availableLine() });
     const to = field('For (optional)', { placeholder: 'Their name' }); to.input.maxLength = 30; to.input.id = 'gc-to';
     const from = field('From (optional)', { placeholder: 'Your name' }); from.input.maxLength = 30; from.input.id = 'gc-from';
     const message = field('Message (optional)', { placeholder: 'Happy birthday!', value: GiftThemes.theme(design).message }); message.input.maxLength = 80; message.input.id = 'gc-message';
@@ -149,7 +153,9 @@ const GiftCardsUI = (() => {
     const unitButton = (noid, label) => element('button', { type: 'button', 'data-unit': noid ? 'noid' : 'usd', text: label, onclick: () => { otherNoid = noid; showOther(); error.hidden = true; paint(); } });
     const unit = element('div', { class: 'segmented gc-unit', id: 'gc-unit', role: 'group', 'aria-label': 'Unit' }, unitButton(false, 'USD'), unitButton(true, 'NOID'));
     const otherRow = element('div', { class: 'gc-unit-row', id: 'gc-other' }, other.label, amount.label, unit);
+    for (const f of [to, from, message]) f.label.classList.add('soft-field');
     function showOther() {
+      chipAvailable.hidden = usd == null; chipAvailable.textContent = AmountEntry.availableLine();
       otherRow.hidden = usd != null; other.label.hidden = otherNoid; amount.label.hidden = !otherNoid;
       unit.querySelectorAll('button').forEach(b => { const on = (b.dataset.unit === 'noid') === otherNoid; b.classList.toggle('active', on); b.setAttribute('aria-pressed', String(on)); });
     }
@@ -214,7 +220,7 @@ const GiftCardsUI = (() => {
       waiting.hidden = false;
     }).catch(() => { });
     return element('div', { class: 'gc-section' }, waiting, preview, picker,
-      element('span', { class: 'eyebrow', text: 'AMOUNT' }), chips, otherRow, conversion,
+      element('span', { class: 'eyebrow', text: 'AMOUNT' }), chips, chipAvailable, otherRow, conversion,
       to.label, from.label, message.label,
       element('span', { class: 'eyebrow', text: 'HOW IT OPENS' }), mode, modeNote, error, make,
       steps('HOW IT WORKS', [['Make it.', 'Pick an amount and a design. This phone makes the card’s key from your wallet, so you can take an unclaimed card back. It is never sent anywhere.'],

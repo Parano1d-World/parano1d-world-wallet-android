@@ -14,6 +14,8 @@ import java.io.File;
 
 /** Phone authentication protects entry to the UI. Background delivery stays independent. */
 final class AppLock {
+    /** iOS 75: shown when the fingerprint sensor is locked out after too many tries (BIOMETRIC_ERROR_LOCKOUT). */
+    static final String FINGERPRINT_LOCKED = "Fingerprint is locked after too many tries. Unlock your phone with its PIN once, or use your app code.";
     private static final int CREDENTIAL_REQUEST = 81;
     private static final long AWAY_MS = 60_000; // iOS default auto-lock (1 minute)
     private static volatile boolean open;

@@ -847,6 +847,8 @@ function showHomeMore() {
     typeof GiftCardsUI === 'undefined' || watch ? '' : settingsRow({ icon: 'gift', title: 'Gift cards', id: 'more-giftcards', onclick: go(() => selectTab('giftcards')) }),
     settingsRow({ icon: 'key', title: 'Cold wallet', detail: 'Air-gapped signing by QR code', id: 'more-cold', onclick: () => ColdWalletUI.show() }),
     watch ? '' : settingsRow({ icon: 'download', title: 'Claim a gift card', id: 'more-gift', onclick: () => Payments.showGift() }),
+    // iOS 73: one Tap to pay entry with a Pay / Get paid switch.
+    watch ? '' : settingsRow({ icon: 'nearby', title: 'Tap to pay', detail: 'Pay or get paid by holding phones together · works without internet', id: 'more-tap', onclick: () => showTapHub('pay') }),
     settingsRow({ icon: 'receive', title: 'Get paid', id: 'more-get-paid', onclick: () => Payments.open() }),
     settingsRow({ icon: 'photo', title: 'NFT gallery', id: 'more-gallery', onclick: () => showNftGallery() }),
     watch ? '' : settingsRow({ icon: 'users', title: 'A contact’s NFTs', id: 'more-contact-nfts', onclick: () => showContactNfts() }),

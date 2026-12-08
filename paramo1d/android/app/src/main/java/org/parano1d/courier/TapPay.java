@@ -56,10 +56,17 @@ final class TapPay {
     static final UUID TAP_SERVICE = UUID.fromString("65D68A2D-F65A-4A18-AC79-D9DC654AE120");
     static final UUID REQUEST = UUID.fromString("65D68A2D-F65A-4A18-AC79-D9DC654AE121");
     static final UUID PAYMENT = UUID.fromString("65D68A2D-F65A-4A18-AC79-D9DC654AE122");
-    /** About phones held together (back to back), with a little room for cases and different radios. */
-    static final int TOUCH_RSSI = -55, CLEAR_MARGIN_DB = 8;
+    /** iOS 75: phones held close (was -55, which with the iPhone's NameDrop/AirDrop on the radio took many tries). The
+     *  4-digit code both people match is what protects against the wrong phone, so this only sets the speed. "Closer…"
+     *  shows from CLOSER_RSSI up to TOUCH_RSSI. */
+    static final int TOUCH_RSSI = -60, CLEAR_MARGIN_DB = 8, CLOSER_RSSI = -75;
     static final int ATT_UNLIKELY = 0x0E, ATT_INVALID_OFFSET = 0x07, ATT_BUSY = 0x11; // 0x11: insufficient resources (an iPhone still checking)
-    static final long REQUEST_LIFETIME_MS = 10 * 60_000L, CONNECT_TIMEOUT_MS = 8_000L;
+    /** iOS 75: a connection that doesn't answer is given up after 6 s; after a drop, wait 1.2 s before looking again (no
+     *  instant loop); after 3 failed tries say what to check. The hint falls back only after 1.5 s without a close reading. */
+    static final long REQUEST_LIFETIME_MS = 10 * 60_000L, CONNECT_TIMEOUT_MS = 6_000L, RETRY_DELAY_MS = 1_200L, CLOSER_HOLD_MS = 1_500L;
+    static final int TRIES_BEFORE_HINT = 3;
+    static final String HOLD = "Hold the phones close together.", CLOSER = "Closer…", CONNECTING = "Connecting…",
+        STILL_CONNECTING = "Still connecting. Check their phone shows Get paid with the screen on.";
 
     interface Listener {
         /** Status for the screen; request is set once the payer has read one. */
@@ -78,15 +85,25 @@ final class TapPay {
     }
     /** The phone held against this one, or null. Readings: address -> [latest, previous] RSSI. */
     static String closest(Map<String, int[]> readings) {
-        String best = null; int bestRssi = Integer.MIN_VALUE, second = Integer.MIN_VALUE;
+        String best = null; int bestLatest = Integer.MIN_VALUE;
         for (Map.Entry<String, int[]> e : readings.entrySet()) {
             int[] r = e.getValue(); if (r[1] == Integer.MIN_VALUE) continue; // seen twice
-            int rssi = Math.min(r[0], r[1]); // both readings must be strong
-            if (rssi > bestRssi) { second = bestRssi; bestRssi = rssi; best = e.getKey(); } else if (rssi > second) second = rssi;
+            if (r[0] < TOUCH_RSSI || r[1] < TOUCH_RSSI || r[0] >= 0 || r[1] >= 0) continue; // both readings close
+            if (r[0] > bestLatest) { bestLatest = r[0]; best = e.getKey(); }
         }
-        if (best == null || bestRssi < TOUCH_RSSI) return null;
-        if (second != Integer.MIN_VALUE && bestRssi - second < CLEAR_MARGIN_DB) return null; // two phones close by: move closer
+        if (best == null) return null;
+        for (Map.Entry<String, int[]> e : readings.entrySet()) // any other phone nearly as close: wait (the code still protects)
+            if (!e.getKey().equals(best) && e.getValue()[0] != Integer.MIN_VALUE && bestLatest - e.getValue()[0] < CLEAR_MARGIN_DB) return null;
         return best;
+    }
+    /** The payer's hint while looking (iOS 75): "Closer…" for a reading from CLOSER_RSSI up, else the main wording once
+     *  CLOSER_HOLD_MS has passed without one; after failed tries the connecting messages stay. Null keeps the current text. */
+    static String scanHint(int latestRssi, long sinceCloseMs, int attempts) {
+        if (attempts >= TRIES_BEFORE_HINT) return STILL_CONNECTING;
+        if (attempts > 0) return CONNECTING;
+        if (latestRssi >= CLOSER_RSSI && latestRssi < TOUCH_RSSI) return CLOSER;
+        if (sinceCloseMs > CLOSER_HOLD_MS) return HOLD;
+        return null;
     }
     /** Validates a request read from another phone (form only; the payer still reviews and approves it). */
     static JSONObject parseRequest(byte[] bytes, long nowMs) throws Exception {
@@ -95,10 +112,11 @@ final class TapPay {
         if (request.optInt("v") != 1 || !"tap_request".equals(request.optString("type"))) throw new Exception("That phone isn't offering a payment request.");
         if (!request.optString("request_id").matches("[0-9a-f]{32}")) throw new Exception("That phone's request is unreadable.");
         if (!WalletKeys.validAddress(request.optString("address"))) throw new Exception("That phone's request has no valid NOID address.");
-        if (!request.optString("amount").matches("[0-9]{1,12}(\\.[0-9]{1,6})?") || new java.math.BigDecimal(request.getString("amount")).signum() <= 0) throw new Exception("That phone's request has no valid amount.");
+        // iOS 75: "0" means "any amount" (the payer chooses it); anything else must be a plain positive amount.
+        if (!request.optString("amount").matches("[0-9]{1,12}(\\.[0-9]{1,6})?") || new java.math.BigDecimal(request.getString("amount")).signum() < 0) throw new Exception("That phone's payment request isn't valid.");
         long created = request.optLong("created_ms");
         if (created <= 0 || nowMs - created > REQUEST_LIFETIME_MS || created - nowMs > 5 * 60_000L) throw new Exception("That request has expired. Ask them to start again.");
-        if (request.optString("name").length() > 64) request.put("name", request.getString("name").substring(0, 64));
+        if (request.optString("name").length() > 40) request.put("name", request.getString("name").substring(0, 40));
         return request;
     }
 
@@ -115,6 +133,7 @@ final class TapPay {
     private BluetoothLeScanner scanner; private ScanCallback scanning; private final Map<String, int[]> readings = new HashMap<>();
     private BluetoothGatt gatt; private BluetoothGattCharacteristic paymentValue; private int pieceSize = 20;
     private JSONObject found; private String foundJson; private byte[] outgoing; private int outOffset, outPending; private String delivered;
+    private int attempts; private long lastCloseMs; private boolean retrying;
 
     TapPay(Context context, Listener listener) {
         this.context = context.getApplicationContext(); this.listener = listener;
@@ -133,6 +152,8 @@ final class TapPay {
         } catch (Exception never) { return new JSONObject(); }
     }
     private void changed(String text) { status = text; listener.changed(snapshot()); }
+    /** iOS 75: the message only changes when it differs (no flicker). */
+    private void show(String text) { if (text != null && !text.equals(status)) changed(text); }
     private void requireBluetooth() throws Exception {
         if (adapter == null) throw new Exception("This phone has no Bluetooth.");
         if (!adapter.isEnabled()) throw new Exception("Turn on Bluetooth to pay by tap.");
@@ -161,7 +182,7 @@ final class TapPay {
         advertiser = adapter.getBluetoothLeAdvertiser();
         if (advertiser == null) { changed("This phone can't offer a tap request (Bluetooth advertising isn't supported)."); return; }
         advertising = new AdvertiseCallback() {
-            @Override public void onStartSuccess(AdvertiseSettings settings) { worker.execute(() -> changed("Ready. Hold the other phone against this one.")); }
+            @Override public void onStartSuccess(AdvertiseSettings settings) { worker.execute(() -> changed("Ready. " + HOLD)); }
             @Override public void onStartFailure(int code) { worker.execute(() -> changed("Couldn't offer the request over Bluetooth (" + code + "). Try again.")); }
         };
         AdvertiseSettings settings = new AdvertiseSettings.Builder().setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
@@ -217,7 +238,7 @@ final class TapPay {
     void find() throws Exception {
         requireBluetooth();
         stop();
-        worker.execute(() -> scan(false));
+        worker.execute(() -> { attempts = 0; lastCloseMs = 0; scan(false); });
     }
     /** keepFound: the payment is approved but the link ended, so look for the same request again to hand it over. */
     private void scan(boolean keepFound) {
@@ -232,7 +253,7 @@ final class TapPay {
             };
             ScanFilter filter = new ScanFilter.Builder().setServiceUuid(new ParcelUuid(TAP_SERVICE)).build();
             ScanSettings settings = new ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build();
-            try { scanner.startScan(java.util.Collections.singletonList(filter), settings, scanning); changed(keepFound ? "Hold your phone against theirs again to hand over the payment." : "Hold your phone against theirs."); }
+            try { scanner.startScan(java.util.Collections.singletonList(filter), settings, scanning); if (keepFound) changed("Hold the phones together again to hand over the payment."); else if (attempts == 0) show(HOLD); }
             catch (Throwable failed) { changed("Couldn't search for the other phone. Try again."); }
     }
     private void seen(ScanResult result) {
@@ -241,18 +262,20 @@ final class TapPay {
         int[] r = readings.computeIfAbsent(address, k -> new int[]{Integer.MIN_VALUE, Integer.MIN_VALUE});
         r[1] = r[0]; r[0] = result.getRssi();
         String closest = closest(readings);
+        long now = System.currentTimeMillis();
+        if (r[0] >= CLOSER_RSSI) lastCloseMs = now;
         if (closest == null) {
-            boolean several = readings.values().stream().filter(x -> x[0] >= TOUCH_RSSI).count() > 1;
-            changed(several ? "More than one phone nearby. Hold yours right against theirs." : "Hold your phone against theirs.");
+            if (outgoing == null) show(scanHint(r[0], now - lastCloseMs, attempts));
             return;
         }
         stopScan();
-        changed("Found it. Reading their request…");
+        show(outgoing != null ? "Handing the payment to their phone…" : CONNECTING);
         BluetoothDevice device = result.getDevice();
         gatt = android.os.Build.VERSION.SDK_INT >= 23 ? device.connectGatt(context, false, clientCallback, BluetoothDevice.TRANSPORT_LE) : device.connectGatt(context, false, clientCallback);
         final BluetoothGatt attempt = gatt;
         final boolean handingOver = outgoing != null;
-        worker.schedule(() -> { if (gatt == attempt && (handingOver ? outOffset == 0 && outPending == 0 : found == null)) { changed("Couldn't reach their phone. Hold them together and try again."); scan(handingOver); } }, CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+        // A connection that never answers is given up after 6 seconds, then retried calmly.
+        worker.schedule(() -> { if (gatt == attempt && (handingOver ? outOffset == 0 && outPending == 0 : found == null)) lost(handingOver); }, CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS);
     }
     private final BluetoothGattCallback clientCallback = new BluetoothGattCallback() {
         @Override public void onConnectionStateChange(BluetoothGatt g, int code, int state) {
@@ -260,8 +283,9 @@ final class TapPay {
                 if (g != gatt) return;
                 if (state == BluetoothProfile.STATE_CONNECTED) { if (!g.requestMtu(517)) g.discoverServices(); }
                 else if (state == BluetoothProfile.STATE_DISCONNECTED) {
-                    closeGatt();
-                    if (outgoing != null && delivered == null) { outOffset = 0; outPending = 0; scan(true); }
+                    if (outgoing != null && delivered == null) { closeGatt(); outOffset = 0; outPending = 0; scan(true); }
+                    else if (found == null && "pay".equals(mode)) lost(false);
+                    else closeGatt();
                 }
             });
         }
@@ -298,10 +322,19 @@ final class TapPay {
                     if (found == null || !found.optString("request_id").equals(request.optString("request_id"))) { changed("That's a different request. Hold your phone against the phone you paid."); scan(true); return; }
                     changed("Handing the payment to their phone…"); pump(); return;
                 }
-                found = request; foundJson = new String(value, StandardCharsets.UTF_8);
+                found = request; foundJson = new String(value, StandardCharsets.UTF_8); attempts = 0;
                 changed("Check the code matches their screen, then review.");
             } catch (Exception bad) { closeGatt(); changed(bad.getMessage()); }
         });
+    }
+    /** A link that dropped or never answered (iOS 75): "Connecting…" stays (after 3 tries, what to check), and the
+     *  phone waits RETRY_DELAY_MS before looking again, so a bad link never loops many times a second. */
+    private void lost(boolean handingOver) {
+        closeGatt(); readings.clear(); attempts++;
+        if (!handingOver) show(attempts >= TRIES_BEFORE_HINT ? STILL_CONNECTING : CONNECTING);
+        if (retrying) return;
+        retrying = true;
+        worker.schedule(() -> { retrying = false; if ("pay".equals(mode) && gatt == null && (found == null || outgoing != null)) scan(handingOver); }, RETRY_DELAY_MS, TimeUnit.MILLISECONDS);
     }
     /** Hands the approved, signed payment to the phone whose request was read. */
     void deliver(String intentHex) throws Exception {
@@ -336,7 +369,7 @@ final class TapPay {
             return;
         }
         outOffset += outPending; outPending = 0;
-        if (outOffset >= outgoing.length) { outgoing = null; delivered = found.optString("request_id"); changed("Handed to their phone · not confirmed yet"); closeGatt(); return; }
+        if (outOffset >= outgoing.length) { outgoing = null; delivered = found.optString("request_id"); changed("Handed to their phone · not confirmed until it reaches the network"); closeGatt(); return; }
         pump();
     }
 

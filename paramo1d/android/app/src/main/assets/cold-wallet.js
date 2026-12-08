@@ -215,7 +215,11 @@ const ColdWalletUI = (() => {
       element('details', {}, element('summary', { text: 'Receive to the cold wallet' }), qrLoop([c.watched])))];
     const p = c.pending;
     if (!p) {
-      const to = field('Recipient address', { placeholder: 'o1…' }), amount = field('Amount in NOID', { placeholder: '0.00' }); amount.input.inputMode = 'decimal';
+      const to = field('Recipient address', { placeholder: 'o1…' });
+      // iOS 75: the Send-style amount; "available" is the cold wallet's checked balance, never this phone's wallet's.
+      let coldMicro = null; try { if (c.balance?.amount != null) coldMicro = microNoid(String(c.balance.amount).replace(/,/g, '')).toString(); } catch { }
+      const entry = AmountEntry.create({ mode: 'pay', label: 'Amount to send from the cold wallet', id: 'cold-amount', otherWallet: true, balanceMicro: coldMicro });
+      const amount = { label: entry.node, input: entry.input };
       // iOS 65: Send everything moves the whole balance minus the fee (to move savings to a new cold wallet).
       const all = element('input', { type: 'checkbox', id: 'cold-send-all' });
       const allNote = element('p', { class: 'card-note', hidden: true, text: 'Moves the whole balance, minus the network fee. Use this to move savings to a new cold wallet.' });

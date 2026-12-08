@@ -37,8 +37,9 @@ const Payments = (() => {
   function showForm(error = '') {
     clearInterval(timer);
     let unit = 'NOID';
-    const amount = field('Amount', { placeholder: '0.00' }); amount.input.inputMode = 'decimal'; amount.input.id = 'charge-amount-input';
-    const label = field('What for (optional)', { placeholder: 'Coffee, order 1042…' }); label.input.maxLength = 60; label.input.id = 'charge-label-input';
+    // iOS 75: the Send-style amount (receive: no percent row) with "Note (optional)" below, after the USD/NOID switch.
+    const entry = AmountEntry.create({ mode: 'receive', label: 'Amount', id: 'charge-amount-input', placeholder: '0.00', note: { limit: 60, id: 'charge-label-input', placeholder: 'Note (optional)' } });
+    const amount = { label: entry.node, input: entry.input }, label = { input: entry.note };
     const usdOk = typeof priceFresh === 'function' && priceFresh();
     const hint = element('p', { class: 'card-note', id: 'charge-convert' });
     const seg = (value) => element('button', { 'data-unit': value, text: value, onclick: () => { unit = value; paint(); } });
@@ -51,7 +52,7 @@ const Payments = (() => {
     }
     function paint() {
       for (const b of picker.children) { const on = b.dataset.unit === unit; b.classList.toggle('active', on); b.setAttribute('aria-pressed', String(on)); b.disabled = b.dataset.unit === 'USD' && !usdOk; }
-      amount.label.firstChild.textContent = unit === 'NOID' ? 'Amount · NOID' : 'Amount · USD';
+      entry.setUnit(unit); entry.input.setAttribute('aria-label', unit === 'NOID' ? 'Amount · NOID' : 'Amount · USD');
       const m = micro();
       hint.textContent = unit === 'USD' ? (m ? `≈ ${formatMicronoid(m)} NOID at $${String(usdQuote.usd).slice(0, 7)}, held for 10 minutes` : 'Enter a dollar amount.') : (usdOk ? 'Or switch to USD to charge a dollar price.' : 'Dollar prices need a current NOID price.');
     }
@@ -64,7 +65,7 @@ const Payments = (() => {
     }) });
     paint();
     modal('Get paid', [element('p', { text: 'Show a QR for an exact amount. The buyer pays from any Parano1d wallet; this phone tells you when it’s in a block.' }),
-      picker, amount.label, hint, label.label, error ? element('p', { class: 'mining-note orange', text: error }) : '', create, rulesNote()], 'RECEIVE');
+      picker, element('section', { class: 'quick-panel tap-panel' }, amount.label), hint, error ? element('p', { class: 'mining-note orange', text: error }) : '', create, rulesNote()], 'RECEIVE');
   }
   function showCharge(c) {
     clearInterval(timer);

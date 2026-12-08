@@ -48,3 +48,8 @@
 .gc-fund-state{display:flex;flex-direction:column;gap:6px;margin:10px 0}
 .gc-fund-state .eyebrow.orange,.gc-unfunded .orange{color:var(--orange,#f59e0b)}
 .gc-unfunded{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
+
+/* iOS 75: the amount under Other uses the shared amount entry; For / From / Message in the soft note style. */
+.gc-unit-row{display:grid;gap:10px}
+.gc-unit-row .amount-entry{width:100%}
+.soft-field input,.soft-field textarea{border:0!important;border-radius:12px;padding:12px;background:color-mix(in srgb,var(--mint) 7%,transparent)}

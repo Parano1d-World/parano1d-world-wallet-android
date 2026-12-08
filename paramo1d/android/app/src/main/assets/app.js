@@ -1692,12 +1692,12 @@ function showRestore() {
 
 function showInvoice() {
   if (!chat?.startsWith('d:')) return;
-  const amount = field('Amount · NOID', { placeholder: '0.00' }); amount.input.inputMode = 'decimal';
-  const memo = field('What is it for?', { placeholder: 'Optional note' });
+  // iOS 75: the Send-style amount (receive: the USD estimate, no percent row) with a Note field below.
+  const entry = AmountEntry.create({ mode: 'receive', label: 'Amount to request', id: 'invoice-amount', note: { limit: 60, id: 'invoice-note' } });
   const send = element('button', { class: 'primary-button', text: 'Send payment request ↗', onclick: () => run(send, async () => {
-    state = await native('invoice', { contact_id: chat.slice(2), amount: paymentAmount(amount.input.value), memo: memo.input.value }); $('modal').close(); render(); await poll();
+    state = await native('invoice', { contact_id: chat.slice(2), amount: paymentAmount(entry.input.value), memo: entry.note.value }); $('modal').close(); render(); await poll();
   }) });
-  modal('Request a payment.', [amount.label, memo.label, send], 'NOID / REQUEST');
+  modal('Request a payment.', [element('section', { class: 'quick-panel tap-panel' }, entry.node), send], 'NOID / REQUEST');
 }
 
 function showDeleteConversation(scope) {
@@ -1935,21 +1935,12 @@ const MeshUI = (() => {
 })();
 
 /** Tap to pay over Bluetooth (owner, 5 Dec). The receiver offers a request; the payer holds the phones together, reviews
- *  and approves as usual. Bluetooth hands the signed payment over; it is "not confirmed" until it reaches the network. */
+ *  and approves as usual. Bluetooth hands the signed payment over; it is "not confirmed" until it reaches the network.
+ *  iOS 73 (owner, 7 Dec: "tap to pay and get paid by tap should live together under separate tabs … make them look
+ *  really nice"): one Tap to pay screen with a Pay / Get paid switch; only one side runs at a time, so Bluetooth never
+ *  scans and advertises together. iOS 75: Send-style amount entry, an optional amount on Pay ("Approve and tap" holds a
+ *  fresh approval for 60 seconds), "any amount" requests on Get paid, and calmer wording. */
 let tapView = null;
-function tapStatusBlock() {
-  const tap = state?.tap || {};
-  return element('p', { class: 'tap-status', id: 'tap-status' }, icon('nearby'), document.createTextNode(tap.status || 'Starting Bluetooth…'));
-}
-function showTapReceive() {
-  if (state?.watch_only) return;
-  const amount = field('Amount · NOID', { placeholder: '0.00' }); amount.input.inputMode = 'decimal';
-  const start = element('button', { class: 'primary-button', id: 'tap-receive-start', text: 'Start ↗', onclick: () => run(start, async () => {
-    state = await native('tap_receive_start', { amount: paymentAmount(amount.input.value) }); render(); tapReceiveScreen();
-  }) });
-  modal('Get paid by tap.', [element('p', { text: 'Enter the amount. Then hold the other phone against this one. They review and approve it on their phone.' }), amount.label, start,
-    element('p', { class: 'card-note', text: 'Works over Bluetooth, with or without internet. The payment is final only once it reaches the network.' }), tapHistory()], 'RECEIVE');
-}
 function tapStatus(e) { return e?.status || (e?.submitted ? 'sent' : 'waiting'); }
 /** Owner 20:31 CT: online, a tap payment gets 1 minute to reach the network; offline it says so at once. */
 function tapLabel(e) {
@@ -1959,59 +1950,194 @@ function tapLabel(e) {
   if (status === 'sent') return 'Sent to the network · not confirmed yet';
   return online ? 'Sending to the network… (about a minute at most)' : 'Offline: not sent yet. It keeps trying for 3 hours. Don’t hand over goods until it’s sent.';
 }
-/** iOS 69: tap payments this phone received in the last 3 days, with where each one stands. */
+const TAP_PILL = { sent: 'Sent', confirmed: 'Confirmed', failed: 'Not accepted' };
+function tapPill(status) { return element('span', { class: `tap-pill ${status}`, 'data-status': status, text: TAP_PILL[status] || 'Waiting' }); }
+/** iOS 69/73: tap payments this phone received in the last 3 days, each with a state pill. */
 function tapHistory() {
   const list = (state?.tap_received || []).filter(e => e?.txid).slice(-10).reverse();
   if (!list.length) return '';
   return element('div', { class: 'tap-history', id: 'tap-history' }, element('strong', { text: 'Recent tap payments' }), ...list.map(e => {
     const status = tapStatus(e);
     let amount = ''; try { amount = `${formatMicronoid(BigInt(e.amount_micronoid))} NOID`; } catch { }
+    const time = e.received_ms ? new Date(Number(e.received_ms)).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '';
     return element('div', { class: `tap-history-row ${status}`, 'data-status': status }, icon(status === 'confirmed' ? 'check' : status === 'failed' ? 'close' : 'clock'),
-      element('span', { class: 'row-text' }, element('strong', { text: amount }), element('small', { text: tapLabel(e) })));
+      element('span', { class: 'row-text' }, element('strong', { text: amount }), tapPill(status), element('small', { text: tapLabel(e) }), e.note ? element('small', { class: status === 'confirmed' ? 'mint' : 'red', text: e.note }) : ''),
+      element('small', { class: 'tap-history-time', text: time }));
   }));
 }
-function tapReceiveScreen() {
-  const draw = () => {
-    const tap = state?.tap || {}, request = tap.request || {};
-    if (tap.mode !== 'receive' && !tap.received) return;
-    const got = !!tap.received;
-    const lastTap = (state?.tap_received || []).filter(e => e?.txid).at(-1), refused = got && lastTap && tapStatus(lastTap) === 'failed';
-    const nodes = [
-      element('div', { class: 'tap-hero' }, element('strong', { class: 'tap-amount', text: `${request.amount || ''} NOID` }), element('small', { text: refused ? 'Not accepted' : got ? 'Payment received' : 'Requested' })),
-      refused ? '' : got ? element('div', { class: 'sheet-done' }, Payments.drawnCheck()) : element('div', { class: 'tap-code', id: 'tap-code' }, element('span', { text: 'Code' }), element('strong', { text: tap.code || '' })),
-      got ? '' : tapStatusBlock(),
-      got ? (() => {
-        const last = (state?.tap_received || []).filter(e => e?.txid).at(-1), status = last ? tapStatus(last) : 'waiting';
-        return element('p', { class: `incoming-note tap-now ${status}`, id: 'tap-now', 'data-status': status }, icon(status === 'confirmed' ? 'check' : status === 'failed' ? 'close' : 'nearby'),
-          document.createTextNode(last ? tapLabel(last) : 'Received over Bluetooth · not confirmed. It isn’t in your balance until the network confirms it.'));
-      })()
-          : element('p', { class: 'card-note', text: 'Their screen shows the same code. Keep this screen open until they approve.' }),
-      tapHistory(),
-      element('button', { class: got ? 'primary-button' : 'outline-button', id: 'tap-receive-stop', text: got ? 'Done' : 'Cancel', onclick: () => run(null, async () => { tapView = null; $('modal').close(); state = await native('tap_stop'); render(); }) })];
-    modal(refused ? 'Not accepted.' : got ? 'Paid by tap.' : 'Hold the phones together.', nodes, 'GET PAID');
-  };
-  tapView = draw; draw();
+/** Soft rings spreading from the Bluetooth mark while this phone looks for the other one (still with Reduce Motion). */
+function tapPulse(active) {
+  return element('div', { class: `tap-pulse${active ? ' active' : ''}`, 'aria-hidden': 'true' }, element('span'), element('span'), element('span'), element('div', { class: 'tap-pulse-core' }, icon('nearby')));
 }
-function showTapPay() {
-  if (state?.watch_only) { toast('This is a watch-only address, so it can’t send.'); return; }
-  run(null, async () => {
-    state = await native('tap_pay_start'); render();
-    let opened = false;
+/** The 4-digit match code, one large box per digit. */
+function tapCode(code) {
+  const digits = String(code || '').split('');
+  return element('div', { class: 'tap-code', id: 'tap-code', role: 'group', 'aria-label': `Match this code ${digits.join(' ')}` }, element('small', { text: 'Match this code' }),
+    element('div', { class: 'tap-code-boxes', 'aria-hidden': 'true' }, ...digits.map(d => element('span', { text: d }))));
+}
+/** Received → Sent → Confirmed; the last step turns into a red "Not accepted" on failure. */
+function tapSteps(status) {
+  const failed = status === 'failed', reached = { sent: 2, confirmed: 3 }[status] || 1;
+  const step = (title, done, bad) => element('div', { class: `tap-step${done ? ' done' : ''}${bad ? ' bad' : ''}` }, icon(bad ? 'close' : 'check'), element('small', { text: title }));
+  const line = (on) => element('span', { class: `tap-step-line${on ? ' on' : ''}` });
+  return element('div', { class: 'tap-steps', id: 'tap-steps', 'data-status': status }, step('Received', true, false), line(reached >= 2),
+    step('Sent', reached >= 2, false), line(reached >= 3 || failed), step(failed ? 'Not accepted' : 'Confirmed', reached >= 3, failed));
+}
+/** The amount a request leaves to the payer is sent as "0" ("any amount"). */
+function tapAnyAmount(request) { try { return microNoid(String(request?.amount || '')) === 0n; } catch { return false; } }
+
+/** Opens Tap to pay on one side ('pay' or 'receive'). */
+function showTapHub(side = 'pay') {
+  if (state?.watch_only) { toast('This is a watch-only address, so it can’t send or receive by tap.'); return; }
+  const hub = { side, approvalTimer: 0, tipTimer: 0, showTip: false };
+  const body = element('div', { class: 'tap-body', id: 'tap-body' });
+  const seg = (value, label) => element('button', { type: 'button', 'data-side': value, id: `tap-side-${value}`, text: label, onclick: () => { if (hub.side !== value) switchTo(value); } });
+  const picker = element('div', { class: 'segmented tap-sides', id: 'tap-sides', role: 'group', 'aria-label': 'Tap to pay' }, seg('pay', 'Pay'), seg('receive', 'Get paid'));
+  const paintPicker = () => { for (const b of picker.children) { const on = b.dataset.side === hub.side; b.classList.toggle('active', on); b.setAttribute('aria-pressed', String(on)); } };
+  function close() {
+    clearInterval(hub.approvalTimer); clearTimeout(hub.tipTimer); tapView = null;
+    native('tap_approval_cancel').catch(() => { }); native('tap_stop').then(s => { state = s; render(); }).catch(() => { });
+  }
+  async function switchTo(value) {
+    hub.side = value; paintPicker(); clearInterval(hub.approvalTimer); clearTimeout(hub.tipTimer);
+    try { state = await native('tap_approval_cancel'); } catch { }
+    try { state = await native('tap_stop'); } catch { }
+    if (value === 'pay') payScreen(); else receiveScreen();
+  }
+
+  // ---- Get paid
+  function receiveScreen() {
+    const entry = AmountEntry.create({ mode: 'receive', placeholder: 'Any', label: 'Amount to receive', id: 'tap-receive-amount', note: { limit: 40, id: 'tap-receive-note' } });
+    const foot = element('p', { class: 'card-note', id: 'tap-receive-foot' });
+    const paintFoot = () => { foot.textContent = entry.input.value.trim() ? 'Works without internet. The other phone pays over Bluetooth; the payment counts once it’s in a block.' : 'Leave the amount empty to receive any amount: the payer chooses it. Works without internet; the payment counts once it’s in a block.'; };
+    entry.input.addEventListener('input', paintFoot); paintFoot();
+    const ask = element('button', { class: 'primary-button', id: 'tap-receive-start', text: 'Ask to be paid', onclick: () => run(ask, async () => {
+      const typed = entry.input.value.trim();
+      let amount = '0';
+      if (typed) { amount = paymentAmount(typed); if (microNoid(amount) <= 0n) throw new Error('Enter an amount above zero, or leave it empty for any amount.'); }
+      state = await native('tap_receive_start', { amount, note: entry.note.value.trim() }); render(); receiveActive();
+    }) });
+    body.replaceChildren(element('section', { class: 'quick-panel tap-panel' }, entry.node, ask, foot), tapHistory());
+    tapView = null;
+  }
+  function receiveActive() {
+    const parts = { pulse: tapPulse(true), amount: element('strong', { class: 'tap-amount', id: 'tap-amount' }), note: element('small', { class: 'tap-note-line' }),
+      code: element('div'), status: element('p', { class: 'tap-status', id: 'tap-status' }), live: element('div', { class: 'tap-live', id: 'tap-live' }) };
+    const done = element('button', { class: 'outline-button', id: 'tap-receive-stop', text: 'Cancel', onclick: () => run(null, async () => { state = await native('tap_stop'); render(); receiveScreen(); }) });
+    body.replaceChildren(element('section', { class: 'quick-panel tap-panel tap-hero' }, parts.pulse, parts.amount, parts.note, parts.code, parts.status, parts.live),
+      element('p', { class: 'card-note', text: 'Ask the other person to check that this code matches their screen before they approve.' }), done);
+    let drawnCode = '';
     const draw = () => {
-      const tap = state?.tap || {};
-      if (tap.found && !opened) {
-        opened = true; tapView = tapPayAfterApproval; $('modal').close();
-        reviewPayment(tap.found.address, tap.found.amount, '', null, undefined, '', false, { name: tap.found.name, code: tap.code });
-        return;
-      }
-      if (opened) return;
-      modal('Tap to pay.', [element('div', { class: 'tap-radar' }, icon('nearby')), element('p', { class: 'tap-lead', text: 'Hold the back of your phone against theirs.' }), tapStatusBlock(),
-        element('p', { class: 'card-note', text: 'Nothing is sent until you review and approve the payment.' }),
-        element('button', { class: 'outline-button', id: 'tap-pay-stop', text: 'Cancel', onclick: () => run(null, async () => { tapView = null; $('modal').close(); state = await native('tap_stop'); render(); }) })], 'SEND');
+      const tap = state?.tap || {}, request = tap.request || {};
+      if (tap.mode !== 'receive' && !tap.received) return;
+      const got = !!tap.received, last = (state?.tap_received || []).filter(e => e?.txid).at(-1);
+      const entryNow = got && last ? last : null, status = entryNow ? tapStatus(entryNow) : 'waiting';
+      parts.pulse.hidden = got;
+      let paid = ''; try { if (entryNow) paid = `${formatMicronoid(BigInt(entryNow.amount_micronoid)).replace(/\.?0+$/, '')} NOID`; } catch { }
+      parts.amount.textContent = tapAnyAmount(request) ? (paid || 'Ready to receive any amount') : `${request.amount || ''} NOID`;
+      parts.amount.classList.toggle('long', parts.amount.textContent.length > 14);
+      parts.note.textContent = request.name || ''; parts.note.hidden = !request.name;
+      if (tap.code && tap.code !== drawnCode) { drawnCode = tap.code; parts.code.replaceChildren(tapCode(tap.code)); }
+      parts.status.hidden = got; parts.status.replaceChildren(icon('nearby'), document.createTextNode(tap.status || 'Starting Bluetooth…'));
+      if (got) {
+        const offline = !!state?.offline_mode || !state?.connection?.online;
+        const bad = status === 'failed' || status === 'waiting' && offline;
+        parts.live.replaceChildren(tapSteps(status), element('p', { class: `tap-now ${status}${bad ? ' bad' : ''}`, id: 'tap-now', 'data-status': status, text: entryNow ? tapLabel(entryNow) : 'Received over Bluetooth · not confirmed.' }),
+          element('small', { class: 'card-note', text: 'Not in your balance until the network confirms it.' }));
+        done.textContent = 'Done'; done.className = 'primary-button';
+        $('modal-title').textContent = status === 'failed' ? 'Not accepted.' : 'Paid by tap.';
+      } else { parts.live.replaceChildren(); done.textContent = 'Cancel'; done.className = 'outline-button'; $('modal-title').textContent = 'Tap to pay'; }
+      done.onclick = () => run(null, async () => { state = await native('tap_stop'); render(); receiveScreen(); });
     };
     tapView = draw; draw();
-  });
+  }
+
+  // ---- Pay
+  function payScreen() {
+    const entry = AmountEntry.create({ mode: 'pay', label: 'Amount to pay', id: 'tap-pay-amount' });
+    const approveRow = element('div', { class: 'tap-approval', id: 'tap-approval' });
+    const top = element('section', { class: 'quick-panel tap-panel', id: 'tap-pay-entry' }, entry.node, approveRow,
+      element('p', { class: 'card-note', text: 'Optional. Leave it empty to pay what they ask. Approving holds this amount for 60 seconds; you still match the code and tap Send.' }));
+    const pulse = tapPulse(true), headline = element('p', { class: 'tap-lead', id: 'tap-status' }), tip = element('p', { class: 'card-note', id: 'tap-tip', text: 'If AirDrop opens, hold the phones back to back.' });
+    const scan = element('section', { class: 'quick-panel tap-panel tap-hero' }, pulse, headline, tip);
+    const found = element('div', { id: 'tap-found' });
+    const cancel = element('button', { class: 'outline-button', id: 'tap-pay-stop', text: 'Cancel', onclick: () => { close(); $('modal').close(); } });
+    body.replaceChildren(top, scan, found, cancel);
+    tip.hidden = true; hub.showTip = false; clearTimeout(hub.tipTimer);
+    hub.tipTimer = setTimeout(() => { hub.showTip = true; draw(); }, 8000);
+    const typedMicro = () => { try { const m = microNoid(paymentAmount(entry.input.value)); return m > 0n ? m : null; } catch { return null; } };
+    const approval = () => { const a = state?.tap_approval; return a && Number(a.expires_ms) > Date.now() ? a : null; };
+    function paintApproval() {
+      const a = approval();
+      entry.input.disabled = !!a;
+      if (a) {
+        const left = Math.max(0, Math.ceil((Number(a.expires_ms) - Date.now()) / 1000));
+        approveRow.replaceChildren(element('p', { class: 'tap-approved mint', id: 'tap-approved' }, icon('check'), document.createTextNode(`Approved for ${left} seconds · hold the phones close together`)),
+          element('button', { class: 'text-button', id: 'tap-approval-cancel', text: 'Cancel approval', onclick: () => run(null, async () => { state = await native('tap_approval_cancel'); render(); paintApproval(); }) }));
+      } else {
+        const approve = element('button', { class: 'primary-button', id: 'tap-approve', text: 'Approve and tap', onclick: () => run(approve, async () => {
+          const m = typedMicro(); if (!m) throw new Error('Enter an amount to approve.');
+          state = await native('tap_approve', { amount: formatMicronoid(m) }); render(); paintApproval();
+        }) });
+        approve.disabled = !typedMicro();
+        entry.input.oninput = () => { approve.disabled = !typedMicro(); };
+        approveRow.replaceChildren(approve);
+      }
+    }
+    clearInterval(hub.approvalTimer);
+    hub.approvalTimer = setInterval(() => { if (!$('modal').open || hub.side !== 'pay') return; const had = state?.tap_approval; paintApproval(); if (had && !approval()) native('tap_approval_cancel').then(s => { state = s; }).catch(() => { }); }, 1000);
+    paintApproval();
+    let drawnRequest = '', inline = null;
+    /** What this payment sends: the request's amount, or the payer's own when the request leaves it open. */
+    const payAmount = (request) => {
+      if (!tapAnyAmount(request)) return request.amount;
+      const m = typedMicro() || (inline ? (() => { try { const v = microNoid(paymentAmount(inline.input.value)); return v > 0n ? v : null; } catch { return null; } })() : null);
+      return m ? formatMicronoid(m).replace(/\.?0+$/, '') : null;
+    };
+    const covered = (request) => { const a = approval(), shown = payAmount(request); try { return !!(a && shown && microNoid(shown).toString() === String(a.amount_micronoid)); } catch { return false; } };
+    function draw() {
+      const tap = state?.tap || {}, request = tap.found;
+      const delivered = !!tap.delivered;
+      top.hidden = !!request || delivered;
+      pulse.classList.toggle('active', !request && !delivered);
+      if (delivered) pulse.replaceChildren(element('div', { class: 'sheet-done' }, Payments.drawnCheck()));
+      headline.textContent = tap.status || 'Starting Bluetooth…';
+      tip.hidden = !(hub.showTip && !request && !delivered);
+      if (!request || delivered) { found.replaceChildren(); drawnRequest = ''; inline = null; return; }
+      const key = `${request.request_id}|${request.amount}|${!!approval()}`;
+      if (key === drawnRequest) return;
+      drawnRequest = key;
+      const shown = payAmount(request);
+      if (tapAnyAmount(request) && !shown) inline = AmountEntry.create({ mode: 'pay', label: 'Amount to pay', id: 'tap-pay-inline' });
+      const review = element('button', { class: 'primary-button', id: 'tap-review' });
+      const paintReview = () => { const ok = !!payAmount(request); review.disabled = !ok; review.textContent = covered(request) ? 'Send' : 'Review payment'; };
+      if (inline) inline.input.addEventListener('input', paintReview);
+      const mismatch = approval() && !covered(request) && !tapAnyAmount(request)
+        ? element('p', { class: 'card-note orange', id: 'tap-mismatch', text: `They asked for ${request.amount} NOID, not the amount you approved. Review it before paying.` }) : '';
+      review.onclick = () => {
+        const amount = payAmount(request); if (!amount) return;
+        tapView = tapPayAfterApproval; $('modal').close();
+        reviewPayment(request.address, amount, '', null, undefined, '', false, { name: request.name, code: tap.code, approved: covered(request) });
+      };
+      paintReview();
+      found.replaceChildren(element('section', { class: 'quick-panel tap-panel tap-hero', id: 'tap-request' }, element('small', { class: 'eyebrow', text: 'Payment request' }),
+        shown ? element('strong', { class: 'tap-amount', id: 'tap-amount', text: `${shown} NOID` }) : element('strong', { class: 'tap-any', text: 'They didn’t set an amount' }),
+        inline ? inline.node : '', request.name ? element('small', { class: 'tap-note-line', text: `To ${request.name}` }) : '', tapCode(tap.code),
+        element('small', { class: 'mono tap-address', text: request.address }), mismatch, review,
+        element('p', { class: 'card-note', text: covered(request) ? 'Check the code matches their screen. Send shows the fee; your earlier approval covers it.' : 'Check the code matches their screen. You’ll see the fee and approve with your fingerprint or app code.' })));
+    }
+    tapView = draw;
+    run(null, async () => { state = await native('tap_pay_start'); render(); draw(); });
+    draw();
+  }
+
+  modal('Tap to pay', [picker, body], 'TAP TO PAY');
+  paintPicker();
+  $('modal').addEventListener('close', function onClose() { $('modal').removeEventListener('close', onClose); if (tapView !== tapPayAfterApproval) close(); });
+  if (side === 'pay') payScreen(); else receiveScreen();
 }
+function showTapPay() { showTapHub('pay'); }
+function showTapReceive() { showTapHub('receive'); }
 /** After approval: the hand-over status, then back to Home. */
 function tapPayAfterApproval() {
   const tap = state?.tap || {}, status = $('tap-status'); if (!status) return;
@@ -2036,6 +2162,7 @@ async function reviewPayment(address, amount, invoiceId, button, useCached = !!s
     // wallet covers but not together with the fee is planned as Max (Review says so); payment requests pay exactly.
     const quiet = useCached && !invoiceId && !replacesTxid ? await QuietPlan.take(address, amount, max) : (QuietPlan.clear(), null);
     const review = quiet || await native('payment_preview', { address, ...(max ? { send_max: true } : { amount }), allow_max: !invoiceId, invoice_id: invoiceId, chat: chat?.startsWith('d:') ? chat : '', use_cached: useCached, replaces_txid: replacesTxid });
+    if (typeof AmountEntry !== 'undefined') AmountEntry.rememberFee(review.fee);
     const maxNote = review.send_max ? element('p', { class: 'card-note', id: 'review-max-note', text: 'Max sends every coin not held by a pending transfer, minus the fee above.' })
       : review.adjusted_to_max ? element('p', { class: 'card-note mint', id: 'review-max-note', text: 'Your amount plus the network fee was more than this wallet can send right now, so this sends the maximum: everything spendable minus the fee.' }) : '';
     // iOS 166: the fee is read from the exact transaction being signed, with ≈ USD and a note when the network is busy.
@@ -2223,7 +2350,7 @@ $('receive-button').addEventListener('click', () => {
     box.append(document.importNode(svg, true)); children.push(box);
   }
   children.push(element('div', { class: 'detail', text: state.profile.address }), element('button', { class: 'primary-button', text: 'Copy address ↗', onclick: () => copy(state.profile.address) }),
-    element('button', { class: 'outline-button', id: 'receive-tap', text: 'Get paid by tap ↗', onclick: showTapReceive }),
+    element('button', { class: 'outline-button', id: 'receive-tap', text: 'Get paid by tap ↗', onclick: () => showTapHub('receive') }),
     element('button', { class: 'outline-button', id: 'receive-get-paid', text: 'Get paid: charge an exact amount ↗', onclick: () => Payments.open() }),
     element('button', { class: 'outline-button', id: 'receive-claim-gift', text: 'Claim a gift card ↗', onclick: () => Payments.showGift() }),
     element('p', { class: 'card-note orange', id: 'receive-check-note', text: 'Check the full address before sharing it.' }),
