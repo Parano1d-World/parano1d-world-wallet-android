@@ -1390,3 +1390,9 @@ dialog{border-radius:24px}dialog h2{font:700 22px var(--sans)}
 .tap-approved{display:flex;align-items:center;gap:8px;font-weight:600;color:var(--mint)}.tap-approved .icon{width:18px;height:18px}
 .tap-approval{display:grid;gap:6px}
 .tap-amount.long{font-size:24px}
+/* Wallet Link (internal edition): the site and the 6-digit code to match. */
+.wl-host{display:block;font-size:20px;word-break:break-all}
+.wl-code{font:600 40px/1.2 ui-monospace,Menlo,monospace;letter-spacing:2px;text-align:center;color:var(--mint,#3fe09b);margin:6px 0}
+.card-note.danger,.wl-warning{color:#ff6b6b}
+.card-note.mint{color:var(--mint,#3fe09b)}
+.wl-row .outline-button{flex:none}

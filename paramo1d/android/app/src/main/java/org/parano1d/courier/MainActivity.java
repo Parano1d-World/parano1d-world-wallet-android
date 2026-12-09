@@ -492,6 +492,7 @@ public final class MainActivity extends Activity {
         closeApprovalSheet();
         if (root == null) return;
         if (web != null && pageReady) web.evaluateJavascript("window.parano1dLocked?.()", null); // the page drops gift card links and codes
+        if (WALLET_LINK) WalletLinkHub.pauseAll(); // nothing answers websites while locked; links resume after unlock
         if (meshRefresh != null) meshRefresh.stopRequest(); // nothing is offered over Bluetooth while locked
         if (launchScreen != null) launchScreen.setVisibility(android.view.View.GONE);
         web.setVisibility(android.view.View.INVISIBLE);
@@ -611,7 +612,8 @@ public final class MainActivity extends Activity {
             JSONObject target;
             // A sealed record can't be opened without its passphrase: it is removed whole.
             try { target = loadedHere ? store.read() : data; } catch (SecureStore.NeedsPassphrase | SecureStore.NeedsUnlock sealed) { store.eraseSealed(); target = new JSONObject(); }
-            for (String key : new String[]{"seed_hex", "wallets", "selected_root", "default_root", "pending_review", "pending_asset_review", "invite", "profile", "wallet_name", "gift_cards", "alert_details"}) target.remove(key);
+            for (String key : new String[]{"seed_hex", "wallets", "selected_root", "default_root", "pending_review", "pending_asset_review", "invite", "profile", "wallet_name", "gift_cards", "alert_details", "saved_balances", "other_balances"}) target.remove(key);
+            WalletLinkHub.forgetAll(target); // every website link ends with the key (nothing is sent: its keys go too)
             if (loadedHere) { data = target; initializeFields(); }
             data.put("chain", new JSONObject()).put("key_erased_ms", System.currentTimeMillis());
             try { saveUserVpn(null); } catch (Exception ignored) { } // the VPN's private key goes with the wallet keys
@@ -652,6 +654,13 @@ public final class MainActivity extends Activity {
         // Gift card links (the design notes): https://parano1dworld.com/gift/<design>#… (app link) and
         // paramo1d://claim?… open the Claim screen prefilled. Only the text goes to the page, which checks it again; the
         // card is still claimed by a reviewed, approved payment. Held while locked. Anything else is ignored.
+        // Wallet Link (internal edition): https://parano1dworld.com/walletlink#p1wc1… from a website's "Open the app"
+        // or the camera. It only opens the Link screen with the 6-digit code; nothing is sent until the person taps Link.
+        if (WALLET_LINK && uri != null && "https".equals(uri.getScheme()) && "parano1dworld.com".equals(uri.getHost()) && "/walletlink".equals(uri.getPath())) {
+            intent.setData(null);
+            if (WalletLink.parse(uri.toString()) != null) web.evaluateJavascript("window.parano1dOpenWalletLink?.(" + JSONObject.quote(uri.toString()) + ")", null);
+            return;
+        }
         String giftLink = giftLinkFrom(uri);
         if (giftLink != null) { intent.setData(null); web.evaluateJavascript("window.parano1dOpenClaim?.(" + JSONObject.quote(giftLink) + ")", null); return; }
         // Mining pairing (iOS 185): paramo1d://mining/pair/CODE, or the rig dashboard's QR https://parano1dworld.com/mining/pair/CODE
@@ -1432,6 +1441,8 @@ public final class MainActivity extends Activity {
             pending.put(entry); }
         result.put("prepared_payments", pending);
         if (data.optJSONObject("other_balances") != null && !data.optBoolean("paranoid_mode")) result.put("other_balances", data.getJSONObject("other_balances"));
+        if (data.optJSONObject("saved_balances") != null) result.put("saved_balances", data.getJSONObject("saved_balances"));
+        if (WALLET_LINK && WalletLinkHub.host != null) result.put("wallet_link", WalletLinkHub.view()); // internal edition only // peer review 8 Dec: encrypted, not WebView storage
         { JSONObject check = data.optJSONObject("source_check"); if (check != null && check.optString("owner").equals(ownerAddress()) && !data.optBoolean("paranoid_mode")) result.put("source_check", check); }
         result.put("paranoid_mode",data.optBoolean("paranoid_mode"));
         result.put("profile_named",data.optBoolean("profile_named",true));
@@ -1504,7 +1515,7 @@ public final class MainActivity extends Activity {
     static boolean networkBlockedNow() { JSONObject loaded = data; return loaded != null && (loaded.optBoolean("offline_mode") || (loaded.optBoolean("protected_route") && !vpnDirect)); }
     private static final Set<String> OFFLINE_BLOCKED = new HashSet<>(java.util.Arrays.asList("sync", "payment_preview", "payment_send", "receipt_verify", "broadcast_preview", "broadcast_send",
         "asset_sync", "asset_send_prepare", "asset_send_approve", "asset_send_retry", "asset_reconcile", "asset_media", "asset_image", "usd_quote", "explorer_balance", "explorer_tx",
-        "mining_status", "mining_pair", "mining_command", "mining_tune", "moderation_refresh", "gift_check", "charge_create", "charge_check", "merch_balance", "gift_card_next", "gift_card_find", "app_store_link"));
+        "mining_status", "mining_pair", "mining_command", "mining_tune", "moderation_refresh", "gift_check", "charge_create", "charge_check", "merch_balance", "gift_card_next", "gift_card_find", "app_store_link", "wallet_link_open", "wallet_link_accept"));
     /** The address Home, NFTs and the explorer estimate show: the wallet's, or the watched one. */
     /** iOS 225 "Into": a gift card may be claimed into any wallet or account on this phone (never a typed address). */
     static boolean ownWalletAddress(String address) throws Exception {
@@ -1624,6 +1635,22 @@ public final class MainActivity extends Activity {
     }
     /** Gift Cards tab and paper wallets: both editions since iOS 221 (the official app has them too). */
     private static void requireGiftCards() throws Exception { }
+    /** Wallet Link (website ↔ this wallet) is in the internal edition only, like iOS (store rule risk; owner, 7–8 Dec). */
+    static final boolean WALLET_LINK = false;
+    private static void requireWalletLink() throws Exception { if (!WALLET_LINK || WalletLinkHub.host == null) throw new Exception("Wallet Link isn't in this edition."); }
+    static {
+        if (WALLET_LINK) WalletLinkHub.host = new WalletLinkHub.Host() {
+            public JSONObject data() { return data; }
+            public void save() throws Exception { if (store != null && data != null) store.save(data); }
+            public String address() throws Exception { return ownerAddress(); }
+            public boolean networkOff() { return offline() || networkBlockedNow(); }
+            public boolean ready() {
+                MainActivity a = active.get();
+                return data != null && a != null && a.appLock != null && !a.appLock.needsUnlock() && !networkOff() && (data.has("seed_hex") || watchMode());
+            }
+            public void changed() { try { chatWorker.execute(() -> { try { if (data != null) publishView(); } catch (Exception ignored) { } }); } catch (RuntimeException busy) { } }
+        };
+    }
     /** The merch gift card balance check stays out of the Play edition (owner: no merch card in the official app). */
     private static void requireMerchCheck() throws Exception { if (!BuildConfig.APPLICATION_ID.endsWith(".internal")) throw new Exception("Merch cards aren't in this edition."); }
     private static String clip(String text, int max) { String t = String.valueOf(text).replaceAll("[\\p{Cntrl}\\p{Cf}]", " ").trim(); return t.length() > max ? t.substring(0, max).trim() : t; }
@@ -2687,7 +2714,7 @@ public final class MainActivity extends Activity {
             case "scan_qr": {
                 String kind = request.getString("kind"), scanId = request.getString("scan_id");
                 if (kind.equals("gift")) requireGiftCards();
-                if (!(kind.equals("address") || kind.equals("contact") || kind.equals("mining") || kind.equals("gift") || kind.equals("vpn")) || !scanId.matches("[0-9]{1,12}")) throw new Exception("Choose an address or contact to scan.");
+                if (!(kind.equals("address") || kind.equals("contact") || kind.equals("mining") || kind.equals("gift") || kind.equals("vpn") || kind.equals("walletlink") && WALLET_LINK) || !scanId.matches("[0-9]{1,12}")) throw new Exception("Choose an address or contact to scan.");
                 if (pendingScanId != null) throw new Exception("Finish the current scan first.");
                 pendingScanKind = kind; pendingScanId = scanId;
                 runOnUiThread(() -> {
@@ -3245,6 +3272,37 @@ public final class MainActivity extends Activity {
                     if (request.has("micro") && request.optString("micro").matches("[0-9]{1,17}")) card.put("micro", request.getString("micro"));
                 }
                 data.put("gift_cards", list); store.save(data); return new JSONObject().put("cards", list);
+            }
+            case "wallet_link_open": requireWalletLink(); return WalletLinkHub.open(request.optString("text"));
+            case "wallet_link_accept": requireWalletLink(); return WalletLinkHub.accept(request.optString("sid"), request.optBoolean("allow_trades"));
+            case "wallet_link_trades": {
+                // Per-site switch for transfer approvals; turning it on needs a fresh approval (it lets a site ask to move assets).
+                requireWalletLink();
+                String origin = request.optString("origin");
+                if (!WalletLinkHub.isConnected(origin) && !WalletLink.originOk(origin)) throw new Exception("Unknown site.");
+                if (request.optBoolean("enabled")) confirmUser("Allow transfer approvals from " + WalletLink.host(origin));
+                WalletLinkHub.setTrades(origin, request.optBoolean("enabled")); return view();
+            }
+            case "wallet_link_request_done": requireWalletLink(); WalletLinkHub.finishRequest(request.optString("id"), request.optString("txid", null)); return view();
+            case "wallet_link_cancel": requireWalletLink(); WalletLinkHub.cancel(); return view();
+            case "wallet_link_disconnect": requireWalletLink(); WalletLinkHub.disconnect(request.optString("sid"), true); return view();
+            case "wallet_link_answer": requireWalletLink(); WalletLinkHub.answerAsk(request.optString("id"), request.optBoolean("approve")); return view();
+            case "wallet_link_notice_clear": requireWalletLink(); WalletLinkHub.clearNotice(); return view();
+            case "wallet_link_back": {
+                // "Back to <site>" (one-tap design rule 6): only the page the site gave, on exactly the linked origin.
+                requireWalletLink();
+                String back = WalletLinkHub.backUrl(request.optString("sid"));
+                if (back == null) throw new Exception("There's no page to go back to.");
+                WalletLinkHub.clearNotice();
+                runOnUiThread(() -> { try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(back)).addCategory(Intent.CATEGORY_BROWSABLE)); } catch (Exception ignored) { } });
+                return view();
+            }
+            case "wallet_balance_save": {
+                // Peer review 8 Dec (iOS AF-04): the Wallets page's last verified balance per wallet is kept in the
+                // Keystore-encrypted store. Address, balance and block only (SavedBalances).
+                JSONObject next = SavedBalances.save(data.optJSONObject("saved_balances"), request);
+                if (next != null) { data.put("saved_balances", next); store.save(data); }
+                return new JSONObject().put("saved", next != null);
             }
             case "gift_card_remove": {
                 requireGiftCards();
@@ -4513,6 +4571,11 @@ public final class MainActivity extends Activity {
                         restartUserVpn();
                         publishView();
                     }
+                    else if ("walletlink".equals(kind)) {
+                        // Wallet Link (internal edition): only a real p1wc1 link goes back; the page then asks the relay for the site.
+                        response = WALLET_LINK && WalletLink.parse(contents) != null ? new JSONObject().put("kind", "walletlink").put("text", contents.trim())
+                            : new JSONObject().put("error", "That isn't a Wallet Link code. Use the code on the website's Connect wallet screen.");
+                    }
                     else if ("mining".equals(kind)) {
                         String code = Mining.parseCode(contents);
                         response = code == null ? new JSONObject().put("error", "That isn't a Parano1d World mining pairing QR. Use the one on your mining computer's dashboard.") : new JSONObject().put("kind", "mining").put("text", code);
@@ -4776,6 +4839,7 @@ public final class MainActivity extends Activity {
         WatchBridge.publish(application);
         HomeWidgets.balance(application, data);
         if (activity != null && activity.appLock != null && activity.appLock.needsUnlock()) return;
+        if (WALLET_LINK && WalletLinkHub.host != null) WalletLinkHub.resumeAll(); // after unlock: website links answer again (idle ones are dropped)
         if (pendingRefresh!=null && updated.optJSONObject("node").optBoolean("renewing_authorization") && updated.optJSONObject("chain").optBoolean("automatic")) {
             PendingChain refresh=pendingRefresh;pendingRefresh=null;refresh.owner.walletScreenAwake(false);refresh.owner.reply(refresh.id,refresh.owner.success(updated));
         }

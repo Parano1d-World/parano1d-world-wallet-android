@@ -51,7 +51,7 @@
         <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTask" android:windowSoftInputMode="adjustResize" android:configChanges="orientation|screenSize">
             <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
             <intent-filter><action android:name="android.intent.action.VIEW"/><category android:name="android.intent.category.DEFAULT"/><category android:name="android.intent.category.BROWSABLE"/><data android:scheme="paramo1d" android:host="contact"/><data android:scheme="paramo1d" android:host="pay"/><data android:scheme="paramo1d" android:host="mining"/><data android:scheme="paramo1d" android:host="claim"/></intent-filter>
-            <!-- Rig pairing QR (iOS 185) and tap-to-open gift card links (/gift/<design>#…). Opens straight in the app once parano1dworld.com publishes /.well-known/assetlinks.json; until then it opens the website. -->
+            <!-- Rig pairing QR (iOS 185), tap-to-open gift card links (/gift/<design>#…) and, in the internal edition only, Wallet Link (/walletlink#p1wc1…). Opens straight in the app once parano1dworld.com publishes /.well-known/assetlinks.json; until then it opens the website. -->
             <intent-filter android:autoVerify="true"><action android:name="android.intent.action.VIEW"/><category android:name="android.intent.category.DEFAULT"/><category android:name="android.intent.category.BROWSABLE"/><data android:scheme="https" android:host="parano1dworld.com" android:pathPrefix="/mining/pair/"/><data android:scheme="https" android:host="parano1dworld.com" android:pathPrefix="/gift/"/></intent-filter>
         </activity>
     </application>

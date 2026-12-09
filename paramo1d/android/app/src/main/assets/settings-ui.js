@@ -57,7 +57,8 @@ function showSettings() { openSettingsPage('home'); }
 function openSettingsPage(page) {
   settingsPage = page;
   const pages = { hidden: settingsHiddenAssets, home: settingsHome, wallet: settingsWallet, autolock: settingsAutoLock, accounts: () => settingsAccounts(false), accountsmanage: () => settingsAccounts(true), chat: settingsChat, nearby: settingsNearby, notifications: settingsNotifications, miningalerts: settingsMiningAlerts, voice: settingsVoice, nfts: settingsNfts, network: settingsNetwork, appearance: settingsAppearance, about: settingsAbout,
-    security: settingsSecurity, privacynet: settingsPrivacyNetwork, look: settingsLook, privacy: settingsPrivacy, passphrase: settingsPassphrase, meshrefresh: settingsMeshRefresh };
+    security: settingsSecurity, privacynet: settingsPrivacyNetwork, look: settingsLook, privacy: settingsPrivacy, passphrase: settingsPassphrase, meshrefresh: settingsMeshRefresh,
+    ...(window.WalletLinkUI ? { walletlink: () => window.WalletLinkUI.page() } : {}) };
   const [title, nodes, after] = (pages[page] || settingsHome)();
   const scroll = $('modal-content').scrollTop;
   const same = $('modal').open && $('modal').dataset.page === page;
@@ -157,7 +158,10 @@ function settingsPrivacyNetwork() {
       settingsRow({ icon: 'globe', title: 'Network', detail: 'Connection and offline mode', onclick: () => openSettingsPage('network') }),
       settingsRow({ icon: 'nearby', title: 'My VPN and connections', detail: 'My VPN, peers and nearby', onclick: showConnections })),
     state.watch_only ? '' : settingsSection('Nearby',
-      settingsRow({ icon: 'nearby', title: 'Nearby refresh', id: 'privacynet-mesh', detail: state.mesh_help ? 'Helping nearby phones: on' : 'Refresh through a nearby phone', onclick: () => openSettingsPage('meshrefresh') }))]];
+      settingsRow({ icon: 'nearby', title: 'Nearby refresh', id: 'privacynet-mesh', detail: state.mesh_help ? 'Helping nearby phones: on' : 'Refresh through a nearby phone', onclick: () => openSettingsPage('meshrefresh') })),
+    // Wallet Link (internal edition only): like iOS Settings › Website sessions.
+    window.WalletLinkUI && !state.watch_only ? settingsSection('Websites',
+      settingsRow({ icon: 'globe', title: 'Website sessions', id: 'settings-walletlink', detail: (state.wallet_link?.links || []).length ? `${state.wallet_link.links.length} linked` : 'Connect a website with Wallet Link', onclick: () => openSettingsPage('walletlink') })) : '']];
 }
 
 /** iOS 68 Settings › Look and device. */
@@ -640,7 +644,7 @@ function settingsAccounts(manage = false) {
  *  as "saved" (iOS shows a light verified check; Android shows the last one this phone verified). */
 const WalletBalances = {
   get(address) {
-    let mine = null; try { mine = JSON.parse(localStorage.getItem(`wallet-balance:${address}`) || 'null'); } catch { }
+    const mine = this.stored(address);
     // iOS 233/237: the other wallets of this key, checked on this phone after the open one.
     const other = state?.other_balances?.[address];
     const found = other?.balance && (!mine || Number(other.height) >= Number(mine.height)) ? { balance: other.balance, height: other.height } : mine;
@@ -657,13 +661,37 @@ const WalletBalances = {
     let total; try { total = microNoid(found.balance); } catch { return found; }
     return { ...found, balance: formatMicronoid(total > pending ? total - pending : 0n), after_sending: true };
   },
+  /** Peer review 8 Dec (iOS AF-04): kept in the app's encrypted store (state.saved_balances, native SavedBalances), not
+   *  WebView storage. Older copies in WebView storage are moved there once, then removed. */
+  stored(address) {
+    const s = state?.saved_balances?.[address];
+    if (s?.balance) return { balance: s.balance, height: s.height };
+    let old = null; try { old = JSON.parse(localStorage.getItem(`wallet-balance:${address}`) || 'null'); } catch { }
+    return old?.balance ? old : null;
+  },
+  moved: false,
+  moveOld() {
+    if (this.moved || !state?.profile) return; this.moved = true;
+    let keys = []; try { for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k?.startsWith('wallet-balance:')) keys.push(k); } } catch { return; }
+    for (const k of keys) {
+      let v = null; try { v = JSON.parse(localStorage.getItem(k) || 'null'); } catch { }
+      const address = k.slice('wallet-balance:'.length);
+      const drop = () => { try { localStorage.removeItem(k); } catch { } };
+      if (!v?.balance || !Number(v.height)) { drop(); continue; }
+      native('wallet_balance_save', { address, balance: String(v.balance), height: Number(v.height) }).then(r => { if (r?.saved) this.keep(address, String(v.balance), Number(v.height)); drop(); }).catch(() => { this.moved = false; });
+    }
+  },
+  keep(address, balance, height) { if (!state) return; const s = state.saved_balances?.[address]; if (s && Number(s.height) > height) return; state.saved_balances = { ...(state.saved_balances || {}), [address]: { balance, height } }; },
   save() {
+    this.moveOld();
     const address = state?.profile?.address, c = state?.chain;
     if (!address || !c?.balance || !(c.balance_height || c.height)) return;
-    const height = Number(c.balance_height || c.height), old = this.get(address);
+    const height = Number(c.balance_height || c.height), old = this.stored(address);
     if (old && Number(old.height) > height) return;
-    if (old && old.balance === c.balance && Number(old.height) === height) return;
-    try { localStorage.setItem(`wallet-balance:${address}`, JSON.stringify({ balance: c.balance, height })); } catch { }
+    if (old && old.balance === c.balance && Number(old.height) === height && state?.saved_balances?.[address]) return;
+    const balance = String(c.balance);
+    this.keep(address, balance, height);
+    native('wallet_balance_save', { address, balance, height }).catch(() => { });
   },
 };
 function showAddressQr(name, address) {

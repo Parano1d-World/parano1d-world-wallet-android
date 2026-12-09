@@ -74,7 +74,28 @@ const AssetSendUI = (() => {
     }, state.chain?.running ? 'Waiting for the node’s current chain check to finish…' : 'Checking the latest block…');
   }
 
-  function confirmStep(item, media, request, reviewed) {
+  /** Wallet Link (internal edition): a linked site asked for this exact transfer. Same plan, review and fresh approval as
+   *  sending it yourself; the site gets back only the transaction id, or a rejection if the review is closed. */
+  async function siteReview(request, site, done) {
+    let finished = false;
+    const finish = txid => { if (finished) return; finished = true; done(txid || null); };
+    try {
+      if (!state?.backup_saved) throw new Error('Save a backup first, then ask the site again.');
+      if (request.recipient === state.profile?.address) throw new Error('That is this wallet’s own address.');
+      if (request.action === 'transfer_nft' && lockedNft(request.collection_id, request.serial)) throw new Error('This NFT has a pending transfer and is locked until it settles.');
+      const prepare = () => native('asset_send_prepare', request);
+      let reviewed;
+      try { reviewed = await prepare(); }
+      catch (error) {
+        if (!/refresh holdings|holdings at verified block|update (your )?tokens and nfts/i.test(String(error?.message || ''))) throw error;
+        await native('asset_sync'); reviewed = await prepare();
+      }
+      const item = request.action === 'transfer_nft' ? { type: 'nft', collection_id: request.collection_id, serial: request.serial } : { type: 'token', asset_id: request.asset_id };
+      confirmStep(item, null, request, reviewed, { site, finish });
+    } catch (error) { toast(explainError(error.message)); finish(null); }
+  }
+
+  function confirmStep(item, media, request, reviewed, siteOpts) {
     const deadline = Date.now() + (reviewed.expires_in_ms || 60000);
     const fee = reviewed.review?.fee_micronoid;
     const what = request.action === 'transfer_nft' ? `${media?.name || 'NFT'} · No. ${request.serial}` : `${micro(request.units)} ${media?.symbol || media?.name || 'tokens'}`;
@@ -84,7 +105,9 @@ const AssetSendUI = (() => {
       if (!check.checked) throw new Error('Confirm the address and amount first.');
       if (Date.now() > deadline) throw new Error('Review expired. Review again before approving.');
       const sent = await native('asset_send_approve', { review_hash: reviewed.review_hash, confirmed_to: request.recipient, display_amount: what, display_fee: fee ? `${micro(fee)} NOID` : '', display_kind: request.action === 'transfer_nft' ? 'nft' : 'token' });
+      if (siteOpts) siteOpts.finish(sent.txid);
       $('modal').close();
+      if (siteOpts) { toast(sent.submitted ? `Sent. ${siteOpts.site.host} has the transaction id.` : 'Signed and saved. It will be resubmitted unchanged.'); refreshPending(true); return; }
       if (sent.submitted) { selectTab(request.action === 'transfer_nft' ? 'nfts' : 'wallet'); sentBanner(what); }
       else modal('Signed and saved', [element('p', { text: sent.error || 'The transfer is signed and reserved. It will be resubmitted unchanged.' })], 'SEND');
       refreshPending(true);
@@ -93,6 +116,8 @@ const AssetSendUI = (() => {
     check.addEventListener('change', () => { approve.disabled = !check.checked; });
     const tick = () => { const left = Math.max(0, Math.ceil((deadline - Date.now()) / 1000)); timer.textContent = left ? `Review valid for ${left} s` : 'Review expired. Close and review again.'; if (!left) approve.disabled = true; else if ($('modal').open) setTimeout(tick, 1000); };
     modal('Check before you send', [
+      siteOpts ? element('div', { class: 'review-row', id: 'asset-site' }, element('span', { text: 'Requested by' }), element('strong', { text: siteOpts.site.host })) : '',
+      siteOpts && !siteOpts.site.verified ? element('p', { class: 'card-note danger', text: 'Check this is the site you meant before approving.' }) : '',
       element('div', { class: 'review-row' }, element('span', { text: 'Sending' }), element('span', { text: what })),
       element('div', { class: 'review-row column' }, element('span', { text: 'To' }), element('span', { class: 'addr' }, highlightedAddress(request.recipient))),
       element('div', { class: 'review-row' }, element('span', { text: 'Network fee' }), element('span', { text: fee ? `${micro(fee)} NOID${usdValue(micro(fee)) ? ' · ≈ ' + usdValue(micro(fee)) : ''}` : '—' })),
@@ -101,6 +126,7 @@ const AssetSendUI = (() => {
       timer, approve,
       element('p', { class: 'card-note', text: 'Checked against your phone’s verified chain. Once signed, it stays reserved until the network’s verified receipt or the transfer’s verified expiry.' })], 'REVIEW');
     tick();
+    if (siteOpts) $('modal').addEventListener('close', () => siteOpts.finish(null), { once: true });
   }
-  return { show, refreshPending, lockedNft, pendingToken };
+  return { show, refreshPending, lockedNft, pendingToken, siteReview };
 })();

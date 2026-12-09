@@ -1,0 +1,52 @@
+package org.parano1d.courier;
+
+import java.util.Iterator;
+import org.json.JSONObject;
+
+/**
+ * The request shapes a linked website may ask this wallet to approve (Wallet Link, internal edition), the same rules as
+ * iOS SiteTrades.clean: every field is checked and unknown fields are refused. Android approves token and NFT
+ * transfers only, each through the wallet's own transfer review and a fresh approval. Swaps ("trade") are recognised
+ * so the site gets a clear refusal, but Android has no swap review yet.
+ */
+final class SiteRequests {
+    private SiteRequests() {}
+
+    static boolean h64(Object v) { return v instanceof String && ((String) v).matches("[0-9a-f]{64}"); }
+    /** Whole numbers sent as text or as a JSON number (never true/false or a fraction). */
+    static String digits(Object v) {
+        if (v instanceof String) return (String) v;
+        if (v instanceof Integer || v instanceof Long) return v.toString();
+        if (v instanceof Double) { double d = (Double) v; if (d >= 0 && d == Math.rint(d) && d < 9.007199254740991E15) return Long.toString((long) d); }
+        return null;
+    }
+    static boolean uint(Object v) { String s = digits(v); return s != null && s.matches("[1-9][0-9]{0,19}"); }
+    static boolean serial(Object v) { String s = digits(v); return s != null && s.matches("[0-9]{1,12}"); }
+    static boolean address(Object v) { return v instanceof String && WalletKeys.validAddress((String) v); }
+
+    static String action(Object raw) { return raw instanceof JSONObject ? ((JSONObject) raw).optString("action", "") : ""; }
+
+    /** A clean copy of a transfer request, or null if it isn't exactly one of the allowed shapes. */
+    static JSONObject clean(Object raw) throws Exception {
+        if (!(raw instanceof JSONObject)) return null;
+        JSONObject r = (JSONObject) raw;
+        String action = r.optString("action", "");
+        String[] fields;
+        if (action.equals("transfer_token")) fields = new String[]{"asset_id", "units", "recipient"};
+        else if (action.equals("transfer_nft")) fields = new String[]{"collection_id", "serial", "recipient"};
+        else return null;
+        for (Iterator<String> keys = r.keys(); keys.hasNext(); ) {
+            String k = keys.next();
+            if (!k.equals("action") && !java.util.Arrays.asList(fields).contains(k)) return null;
+        }
+        JSONObject out = new JSONObject().put("action", action);
+        for (String f : fields) {
+            Object v = r.opt(f);
+            if (v == null || v == JSONObject.NULL) return null;
+            boolean ok = f.equals("asset_id") || f.equals("collection_id") ? h64(v) : f.equals("units") ? uint(v) : f.equals("serial") ? serial(v) : address(v);
+            if (!ok) return null;
+            out.put(f, f.equals("units") || f.equals("serial") ? digits(v) : v);
+        }
+        return out;
+    }
+}
