@@ -20,3 +20,4 @@ subtle = "2.6"
 sha2 = "0.10"
 noid_tx = { package = "noid_tx_sdk", path = "../sdk/vendor/noid_tx" }
 noid_gkr = { package = "noid_gkr_sdk", path = "../sdk/vendor/noid_gkr" }
+blake3 = { version = "1", default-features = false, features = ["pure"] }

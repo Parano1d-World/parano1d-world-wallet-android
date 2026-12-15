@@ -20,6 +20,7 @@ public final class QrScanActivity extends CaptureActivity {
     }
 
     @Override protected void onCreate(Bundle state) {
+        I18n.init(this);
         super.onCreate(state);
         if (!getSharedPreferences("interface", MODE_PRIVATE).getBoolean("allow_screenshots", false)) getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
         getWindow().setStatusBarColor(Color.rgb(16, 20, 19));
@@ -32,13 +33,13 @@ public final class QrScanActivity extends CaptureActivity {
         toolbar.setGravity(Gravity.CENTER_VERTICAL); toolbar.setPadding(padding, padding, padding, padding);
         toolbar.setBackgroundColor(0xe6101413);
         Button back = new Button(this); back.setText("‹"); back.setTextSize(28); back.setTextColor(Color.WHITE);
-        back.setBackgroundColor(Color.TRANSPARENT); back.setContentDescription("Cancel scan"); back.setOnClickListener(view -> finish());
+        back.setBackgroundColor(Color.TRANSPARENT); back.setContentDescription(I18n.t("Cancel scan")); back.setOnClickListener(view -> finish());
         toolbar.addView(back, new LinearLayout.LayoutParams(Math.round(48 * density), Math.round(48 * density)));
-        TextView title = new TextView(this); title.setText(mining ? "Scan mining pairing QR" : contact ? "Scan a contact" : "Scan NOID address"); title.setTextColor(Color.WHITE); title.setTextSize(18);
+        TextView title = new TextView(this); title.setText(I18n.t(mining ? "Scan mining pairing QR" : contact ? "Scan a contact" : "Scan NOID address")); title.setTextColor(Color.WHITE); title.setTextSize(18);
         toolbar.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
         if (getPackageManager().hasSystemFeature(android.content.pm.PackageManager.FEATURE_CAMERA_FLASH)) {
-            Button flash = new Button(this); flash.setText("Flash"); flash.setAllCaps(false); flash.setTextColor(Color.WHITE); flash.setBackgroundColor(Color.TRANSPARENT);
-            flash.setOnClickListener(view -> { torch = !torch; if (torch) scanner.setTorchOn(); else scanner.setTorchOff(); flash.setText(torch ? "Flash on" : "Flash"); });
+            Button flash = new Button(this); flash.setText(I18n.t("Flash")); flash.setAllCaps(false); flash.setTextColor(Color.WHITE); flash.setBackgroundColor(Color.TRANSPARENT);
+            flash.setOnClickListener(view -> { torch = !torch; if (torch) scanner.setTorchOn(); else scanner.setTorchOff(); flash.setText(I18n.t(torch ? "Flash on" : "Flash")); });
             toolbar.addView(flash);
         }
         FrameLayout content = findViewById(android.R.id.content);

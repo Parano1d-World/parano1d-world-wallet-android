@@ -30,7 +30,7 @@ const AssetSendUI = (() => {
     const nft = item.type === 'nft';
     if (nft && lockedNft(item.collection_id, item.serial)) { toast('This NFT has a pending transfer and is locked until it settles.'); return; }
     const address = field('Recipient NOID address', { placeholder: 'o1…' });
-    const amount = nft ? null : field(`Amount · ${media?.symbol || media?.name || 'token'} (you have ${micro(item.units)})`, { placeholder: '0.00' });
+    const amount = nft ? null : field(item.locked && item.locked !== '0' ? `Amount · ${media?.symbol || media?.name || 'token'} (${micro(item.units)} can be sent; ${micro(item.locked)} locked)` : `Amount · ${media?.symbol || media?.name || 'token'} (you have ${micro(item.units)})`, { placeholder: '0.00' });
     if (amount) amount.input.inputMode = 'decimal';
     const go = element('button', { class: 'primary-button', text: 'Review transfer ↗', onclick: () => review(item, media, address.input.value.trim(), amount?.input.value, go) });
     // iOS 166: bring token/NFT data up to the verified block straight away, instead of at review time.
@@ -41,7 +41,29 @@ const AssetSendUI = (() => {
     modal(nft ? 'Send NFT' : `Send ${media?.symbol || media?.name || 'token'}`, [...blockedNotices().slice(0, 2),
       element('div', { class: 'send-asset-head' }, art, element('span', {}, element('strong', { text: media?.name || (nft ? `NFT #${item.serial}` : 'Token') }), element('small', { text: nft ? `No. ${item.serial}` : 'Token transfer' }))),
       scannedField('address', address), amount ? amount.label : element('span'), ready,
+      nft ? '' : stakedSection(item.asset_id),
       element('p', { class: 'card-note', text: 'Your phone plans this transfer from its own verified State, checks peers’ pending transactions, and shows the exact review before anything is signed.' }), go], 'SEND');
+  }
+
+  /** 15 Dec (iOS 103): the token's "Staked" section: each locked amount from this phone's verified holdings, with its
+   *  unlock block, time left and progress (blocks are about 30 s apart). */
+  function stakedSection(assetId) {
+    const d = assetState?.data, tip = Number(d?.holdings?.height || state?.chain?.height || 0);
+    const locks = (d?.holdings?.items || []).filter(i => i.type === 'token' && i.asset_id === assetId && Number(i.unlock_height || 0) > tip)
+      .sort((a, b) => Number(a.unlock_height) - Number(b.unlock_height));
+    if (!locks.length) return '';
+    const signed = new Map((state?.stakes || []).map(k => [Number(k.unlock_height), k]));
+    return element('section', { class: 'staked-section', id: 'staked-section' }, element('span', { class: 'eyebrow', text: 'STAKED' }),
+      ...locks.map(l => {
+        const at = Number(l.unlock_height), left = Math.max(0, at - tip), days = Math.round(left * 30 / 86400);
+        const when = new Date(Date.now() + left * 30000).toLocaleDateString((window.P1WI18N?.lang || 'en'), { day: 'numeric', month: 'short' });
+        const k = signed.get(at), from = Number(k?.locked_height || 0);
+        const share = from && at > from ? Math.min(1, Math.max(0, (tip - from) / (at - from))) : null;
+        return element('div', { class: 'staked-row' },
+          element('div', { class: 'review-row' }, element('strong', { text: hideBalances ? 'Staked' : `${micro(l.units)} staked` }), element('span', { text: `Unlocks #${at.toLocaleString('en-US')}` })),
+          element('small', { class: 'card-note', text: days === 1 ? `About 1 day left · unlocks about ${when}` : days > 1 ? `About ${days} days left · unlocks about ${when}` : `Unlocks about ${when}` }),
+          share == null ? '' : stakeBar(share));
+      }));
   }
 
   let reviewButton = null;
@@ -54,7 +76,7 @@ const AssetSendUI = (() => {
       if (to === state.profile.address) throw new Error('That is this wallet’s own address.');
       const request = item.type === 'nft' ? { action: 'transfer_nft', collection_id: item.collection_id, serial: String(item.serial), recipient: to }
         : { action: 'transfer_token', asset_id: item.asset_id, units: toUnits(amountText), recipient: to };
-      if (request.units && BigInt(request.units) > BigInt(item.units || '0')) throw new Error('That is more than this wallet holds.');
+      if (request.units && BigInt(request.units) > BigInt(item.units || '0')) throw new Error(item.locked && item.locked !== '0' ? 'That is more than you can send now. Locked tokens can’t be sent until their unlock block.' : 'That is more than this wallet holds.');
       // iOS 178: the button says which step the review is on; each review still checks the chain before signing.
       reviewButton = button;
       if (button && state.chain?.running) button.textContent = 'Waiting for the node’s current chain check to finish…';
@@ -81,8 +103,13 @@ const AssetSendUI = (() => {
     const finish = txid => { if (finished) return; finished = true; done(txid || null); };
     try {
       if (!state?.backup_saved) throw new Error('Save a backup first, then ask the site again.');
+      if (request.action === 'lock_token') { await stakeReview(request, site, finish); return; }
       if (request.recipient === state.profile?.address) throw new Error('That is this wallet’s own address.');
       if (request.action === 'transfer_nft' && lockedNft(request.collection_id, request.serial)) throw new Error('This NFT has a pending transfer and is locked until it settles.');
+      if (request.action === 'transfer_token' && typeof assetView === 'function') { // 13 Dec: locked (staked) tokens never go to a site's transfer
+        const held = (assetView()?.tokens || []).find(t => t.asset_id === request.asset_id);
+        if (held?.available != null && BigInt(request.units) > BigInt(held.available)) throw new Error('That is more than this wallet can send now. Locked tokens can’t be sent until their unlock block. Nothing was signed.');
+      }
       const prepare = () => native('asset_send_prepare', request);
       let reviewed;
       try { reviewed = await prepare(); }
@@ -95,16 +122,89 @@ const AssetSendUI = (() => {
     } catch (error) { toast(explainError(error.message)); finish(null); }
   }
 
+  /** ONE staking (13 Dec; internal edition until checked on a phone). A site asks to lock tokens at this wallet's own
+   *  address until a block. The phone checks the terms, the node plans the transfer to itself, the wallet core locks it
+   *  (the website's recipe) and checks it again at review and at signing. Nothing is sent anywhere else. */
+  const ONE_ASSET = 'd39e112bd3b6fb5bc3d26e9a32676a888850d11de25c8390cd8b5a18e7de4eb8';
+  const MAX_LOCK_BLOCKS = 90 * 2880 + 64;
+  async function stakeReview(request, site, finish, renewed) {
+    const me = state.profile?.address || '';
+    const held = typeof assetView === 'function' ? (assetView()?.tokens || []).find(t => t.asset_id === request.asset_id) : null;
+    if (!held || BigInt(request.units) > BigInt(held.available ?? held.units ?? '0')) throw new Error('That is more than this wallet holds unlocked. Nothing was signed.');
+    const tip = Number(state.chain?.height || 0), at = Number(request.unlock_height);
+    if (!tip || at <= tip || at > tip + MAX_LOCK_BLOCKS) throw new Error('The unlock block is outside the allowed range. Nothing was signed.');
+    let reviewed = renewed;
+    if (!reviewed) try { reviewed = await native('asset_send_prepare', request); }
+    catch (error) {
+      if (!/refresh holdings|holdings at verified block|update (your )?tokens and nfts/i.test(String(error?.message || ''))) throw error;
+      await native('asset_sync'); reviewed = await native('asset_send_prepare', request);
+    }
+    const lock = reviewed.lock;
+    if (!lock || lock.asset_id !== request.asset_id || lock.units !== request.units || Number(lock.unlock_height) !== at) throw new Error('The prepared lock differs from the request. Nothing was signed.');
+    const media = typeof mediaFor === 'function' ? mediaFor(held.metadata_hash) : null;
+    const name = request.asset_id === ONE_ASSET ? 'No One' : (media?.symbol || media?.name || `token ${request.asset_id.slice(0, 6)}…`);
+    const what = `${micro(request.units)} ${name}`;
+    const blocksLeft = Math.max(0, at - Number(reviewed.candidate_height || tip));
+    const when = new Date(Date.now() + blocksLeft * 30000).toLocaleDateString((window.P1WI18N?.lang || 'en'), { day: 'numeric', month: 'short', year: 'numeric' });
+    const fee = reviewed.review?.fee_micronoid;
+    const deadline = Date.now() + (reviewed.expires_in_ms || 60000);
+    const check = element('input', { type: 'checkbox', id: 'stake-confirm' });
+    const need4 = !state?.key_passphrase;
+    const last4 = element('input', { type: 'text', id: 'stake-last4', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', 'aria-label': 'Last 4 characters of your address' });
+    const ready = () => check.checked && (!need4 || last4.value.trim().toLowerCase() === me.slice(-4).toLowerCase());
+    const timer = element('small', { class: 'card-note' });
+    const approve = element('button', { class: 'primary-button', id: 'stake-approve', text: 'Approve and lock', onclick: () => run(approve, async () => {
+      if (!ready()) throw new Error(check.checked ? 'Type the last 4 characters of your address.' : 'Confirm the lock first.');
+      if (Date.now() > deadline) throw new Error('Review expired. Review again before approving.');
+      const sent = await native('asset_send_approve', { review_hash: reviewed.review_hash, confirmed_to: me, site_request: true, typed_last4: last4.value.trim(), display_amount: `Staked ${what}`, display_fee: fee ? `${micro(fee)} NOID` : '', display_kind: 'stake', site_host: site.host });
+      // 14 Dec: a new block changed the terms while approving. Nothing was signed; show the new review to approve again.
+      if (sent.needs_approval) { toast('A new block changed the terms. Nothing was signed. Check the new review.'); await stakeReview(request, site, finish, sent); return; }
+      finish(sent.txid);
+      $('modal').close();
+      toast(sent.submitted ? `Staked ${what} · confirming. ${site.host} has the transaction id.` : 'Signed and saved. It will be resubmitted unchanged.');
+      refreshPending(true);
+    }, 'Signing…') });
+    approve.disabled = true;
+    check.addEventListener('change', () => { approve.disabled = !ready(); });
+    last4.addEventListener('input', () => { approve.disabled = !ready(); });
+    const tick = () => { const left = Math.max(0, Math.ceil((deadline - Date.now()) / 1000)); timer.textContent = left ? `Review valid for ${left} s` : 'Review expired. Close and review again.'; if (!left) approve.disabled = true; else if ($('modal').open) setTimeout(tick, 1000); };
+    modal('Stake ONE (lock tokens)', [
+      element('div', { class: 'review-row', id: 'stake-site' }, element('span', { text: 'Requested by' }), element('strong', { text: site.host })),
+      element('p', { class: 'card-note danger', text: 'A website asked for this lock. Only approve if you asked for it on that site yourself, just now. A link someone sent you can show any site’s name.' }),
+      element('div', { class: 'review-row' }, element('span', { text: 'Lock' }), element('strong', { id: 'stake-what', text: what })),
+      element('div', { class: 'review-row column' }, element('span', { text: 'Unlocks at block' }), element('span', { id: 'stake-block', text: `${at.toLocaleString('en-US')} · about ${when}` })),
+      element('div', { class: 'review-row column' }, element('span', { text: 'Stays at' }), element('span', { id: 'stake-owner', text: 'Your own address' }), element('span', { class: 'addr' }, highlightedAddress(me))),
+      element('div', { class: 'review-row' }, element('span', { text: 'Early unlock' }), element('strong', { id: 'stake-early', text: 'Not possible' })),
+      element('div', { class: 'review-row' }, element('span', { text: 'Network fee' }), element('span', { text: fee ? `${micro(fee)} NOID` : '—' })),
+      // 14 Dec (as iOS 98/295): only what the person decides on stays in view; the checked IDs are folded away.
+      element('details', { class: 'advanced-settings', id: 'stake-technical' }, element('summary', { text: 'Technical details' }),
+        element('div', { class: 'review-row column' }, element('span', { text: 'Token ID' }), element('span', { class: 'code', text: request.asset_id })),
+        element('div', { class: 'review-row column' }, element('span', { text: 'Transaction' }), element('span', { class: 'code', text: String(reviewed.review?.txid || '') }))),
+      need4 ? element('label', { class: 'review-row column', for: 'stake-last4' }, element('span', { text: 'Type the last 4 characters of your address' }), last4) : element('p', { class: 'card-note', text: 'You’ll enter your key passphrase to approve.' }),
+      element('label', { class: 'confirm-row', for: 'stake-confirm' }, check, element('span', { id: 'stake-confirm-text', text: `I understand this ${name} can’t be sent or traded until block ${at.toLocaleString('en-US')}.` })),
+      timer, approve,
+      element('p', { class: 'card-note', text: 'Checked against your phone’s verified chain: exactly this amount, locked at your own address until that block, and nothing else.' })], 'STAKE');
+    const onClose = () => { if ($('modal').open) { $('modal').addEventListener('close', onClose, { once: true }); return; } finish(null); };
+    $('modal').addEventListener('close', onClose, { once: true });
+    tick();
+  }
+
   function confirmStep(item, media, request, reviewed, siteOpts) {
     const deadline = Date.now() + (reviewed.expires_in_ms || 60000);
     const fee = reviewed.review?.fee_micronoid;
     const what = request.action === 'transfer_nft' ? `${media?.name || 'NFT'} · No. ${request.serial}` : `${micro(request.units)} ${media?.symbol || media?.name || 'tokens'}`;
     const check = element('input', { type: 'checkbox', id: 'asset-confirm' });
+    // Rule 4 (11 Dec): a site's transfer needs one more step: the key passphrase (asked by the phone) or, without one,
+    // the last 4 characters of the recipient typed here.
+    const need4 = !!siteOpts && !state?.key_passphrase;
+    const last4 = element('input', { type: 'text', id: 'asset-last4', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', 'aria-label': 'Last 4 characters of the address' });
+    const ready = () => check.checked && (!need4 || last4.value.trim().toLowerCase() === String(request.recipient).slice(-4).toLowerCase());
     const timer = element('small', { class: 'card-note' });
     const approve = element('button', { class: 'primary-button', text: 'Approve and send', onclick: () => run(approve, async () => {
-      if (!check.checked) throw new Error('Confirm the address and amount first.');
+      if (!ready()) throw new Error(check.checked ? 'Type the last 4 characters of the address it goes to.' : 'Confirm the address and amount first.');
       if (Date.now() > deadline) throw new Error('Review expired. Review again before approving.');
-      const sent = await native('asset_send_approve', { review_hash: reviewed.review_hash, confirmed_to: request.recipient, display_amount: what, display_fee: fee ? `${micro(fee)} NOID` : '', display_kind: request.action === 'transfer_nft' ? 'nft' : 'token' });
+      const sent = await native('asset_send_approve', { review_hash: reviewed.review_hash, confirmed_to: request.recipient, display_amount: what, display_fee: fee ? `${micro(fee)} NOID` : '', display_kind: request.action === 'transfer_nft' ? 'nft' : 'token', ...(siteOpts ? { site_request: true, typed_last4: last4.value.trim() } : {}) });
+      if (sent.needs_approval) { toast('A new block changed the terms. Nothing was signed. Check the new review.'); confirmStep(item, media, request, sent, siteOpts); return; }
       if (siteOpts) siteOpts.finish(sent.txid);
       $('modal').close();
       if (siteOpts) { toast(sent.submitted ? `Sent. ${siteOpts.site.host} has the transaction id.` : 'Signed and saved. It will be resubmitted unchanged.'); refreshPending(true); return; }
@@ -113,11 +213,14 @@ const AssetSendUI = (() => {
       refreshPending(true);
     }, 'Signing…') });
     approve.disabled = true;
-    check.addEventListener('change', () => { approve.disabled = !check.checked; });
+    check.addEventListener('change', () => { approve.disabled = !ready(); });
+    last4.addEventListener('input', () => { approve.disabled = !ready(); });
     const tick = () => { const left = Math.max(0, Math.ceil((deadline - Date.now()) / 1000)); timer.textContent = left ? `Review valid for ${left} s` : 'Review expired. Close and review again.'; if (!left) approve.disabled = true; else if ($('modal').open) setTimeout(tick, 1000); };
     modal('Check before you send', [
       siteOpts ? element('div', { class: 'review-row', id: 'asset-site' }, element('span', { text: 'Requested by' }), element('strong', { text: siteOpts.site.host })) : '',
-      siteOpts && !siteOpts.site.verified ? element('p', { class: 'card-note danger', text: 'Check this is the site you meant before approving.' }) : '',
+      siteOpts ? element('p', { class: 'card-note danger', id: 'asset-site-warning', text: 'A website asked for this transfer. Only approve if you asked for it on that site yourself, just now. A link someone sent you can show any site’s name.' }) : '',
+      need4 ? element('label', { class: 'review-row column', for: 'asset-last4' }, element('span', { text: 'Type the last 4 characters of the address it goes to' }), last4) : '',
+      siteOpts && !need4 ? element('p', { class: 'card-note', text: 'You’ll enter your key passphrase to approve.' }) : '',
       element('div', { class: 'review-row' }, element('span', { text: 'Sending' }), element('span', { text: what })),
       element('div', { class: 'review-row column' }, element('span', { text: 'To' }), element('span', { class: 'addr' }, highlightedAddress(request.recipient))),
       element('div', { class: 'review-row' }, element('span', { text: 'Network fee' }), element('span', { text: fee ? `${micro(fee)} NOID${usdValue(micro(fee)) ? ' · ≈ ' + usdValue(micro(fee)) : ''}` : '—' })),
@@ -126,7 +229,9 @@ const AssetSendUI = (() => {
       timer, approve,
       element('p', { class: 'card-note', text: 'Checked against your phone’s verified chain. Once signed, it stays reserved until the network’s verified receipt or the transfer’s verified expiry.' })], 'REVIEW');
     tick();
-    if (siteOpts) $('modal').addEventListener('close', () => siteOpts.finish(null), { once: true });
+    // A dialog's close event arrives a moment after close(): the window this review replaced can deliver its late
+    // close here while the review is already showing. Only a close that leaves the dialog shut answers the site "no".
+    if (siteOpts) { const onClose = () => { if ($('modal').open) { $('modal').addEventListener('close', onClose, { once: true }); return; } siteOpts.finish(null); }; $('modal').addEventListener('close', onClose, { once: true }); }
   }
   return { show, refreshPending, lockedNft, pendingToken, siteReview };
 })();

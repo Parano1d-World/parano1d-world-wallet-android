@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_balance_label">NOID 餘額</string>
+    <string name="widget_balance_description">你最後驗證的 NOID 餘額。開啟「隱藏餘額」時會隱藏。</string>
+    <string name="widget_mining_label">挖礦電腦</string>
+    <string name="widget_mining_description">顯示已配對電腦的挖礦、閒置或離線狀態。此手機絕不挖礦。</string>
+</resources>

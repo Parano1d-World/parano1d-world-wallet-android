@@ -207,6 +207,7 @@ const Payments = (() => {
       drawFace(window.GiftThemes ? GiftThemes.plain(micro.toString()) : card.balance);
       const claim = element('button', { class: 'primary-button', id: 'gift-claim', text: `${takeBack ? 'Take back' : 'Claim'} ${card.balance} NOID ↗`, onclick: () => claimGift(key, card, claim, takeBack).finally(forget) });
       result.replaceChildren(element('div', { class: 'gift-card-found' }, element('strong', { text: `${card.balance} NOID` }), element('small', { text: `On the gift card, verified at block ${Number(card.height).toLocaleString()}` })),
+        takeBack ? '' : element('p', { class: 'card-note', id: 'gift-holds', text: `This card holds ${window.GiftThemes ? GiftThemes.plain(micro.toString()) : card.balance} NOID. Ignore any other amount you were shown.` }),
         element('p', { class: 'card-note', text: takeBack ? 'Taking it back moves all of it into this wallet, minus the network fee. Anyone who later opens the card finds it empty. You review and approve it like any payment.'
           : 'Claiming moves all of it into this wallet, minus the network fee. You review and approve it like any payment.' }), claim);
     }

@@ -202,12 +202,20 @@ window.ChatUI = (() => {
     if (item.status === 'expired') return { icon: 'close', label: 'Not sent. Message expired.' };
     return { icon: 'clock', label: 'Saved. Waiting for a connection.' };
   }
-  // Translate (iOS 221; owner, 30 Nov: no outside services). Uses the WebView's built-in on-device translator (Chrome's
-  // Translator and LanguageDetector APIs) where this phone has it; otherwise there is no Translate button. Message text
-  // never leaves the phone.
-  const translation = { supported: () => typeof self.Translator?.create === 'function' && typeof self.LanguageDetector?.create === 'function' };
-  async function translateText(text) {
-    const target = String(navigator.language || 'en').split('-')[0].toLowerCase();
+  // Translate (iOS 221; owner, 30 Nov: no outside services; 10 Dec: Mozilla's open models on Android). Message text never
+  // leaves the phone. Where the WebView has Chrome's built-in on-device translator it is used; otherwise the app's own
+  // on-device engine (local-translate.js) runs on language files this phone downloaded once, after the person agreed,
+  // from parano1dworld.com and checked against Mozilla's published fingerprints. The language is detected by Android's
+  // own on-device classifier; when it can't tell, the person picks it.
+  const builtIn = () => typeof self.Translator?.create === 'function' && typeof self.LanguageDetector?.create === 'function';
+  // The app's own engine is a module that loads a moment after the page: the button depends on it being shipped, not loaded.
+  const translation = { supported: () => builtIn() || !!window.LocalTranslate || !!document.querySelector('script[type="module"][src*="local-translate.js"]') };
+  const myLanguage = () => String(navigator.language || 'en').split('-')[0].toLowerCase();
+  const sameLanguage = (a, b) => String(a).split('-')[0].toLowerCase() === String(b).split('-')[0].toLowerCase();
+  const languageName = code => { try { return new Intl.DisplayNames([navigator.language || 'en'], { type: 'language' }).of(code) || code; } catch { return code; } };
+  const megabytes = bytes => `${Math.max(1, Math.round(bytes / 1e6))} MB`;
+  async function builtInTranslate(text) {
+    const target = myLanguage();
     const detector = await self.LanguageDetector.create();
     const [best] = await detector.detect(text);
     const source = best?.detectedLanguage;
@@ -223,10 +231,43 @@ window.ChatUI = (() => {
     node.querySelector('.message-translation')?.remove();
     const box = element('div', { class: 'message-translation', role: 'note' }, element('small', { text: 'Translating on this phone…' }));
     node.append(box);
-    translateText(ChatText.parse(item.message.text).text).then(text => {
-      const out = element('span', { class: 'message-text' }); plainText(out, text);
-      box.replaceChildren(element('small', { text: 'Translated on this phone' }), out);
-    }, failed => box.replaceChildren(element('small', { text: failed?.message || 'Couldn’t translate this message.' })));
+    const text = ChatText.parse(item.message.text).text;
+    const show = out => { const span = element('span', { class: 'message-text' }); plainText(span, out); box.replaceChildren(element('small', { text: 'Translated on this phone' }), span); };
+    const fail = failed => box.replaceChildren(element('small', { text: failed?.message || 'Couldn’t translate this message.' }));
+    if (builtIn()) { builtInTranslate(text).then(show, fail); return; }
+    localTranslate(text, box, show).catch(fail);
+  }
+  async function localTranslate(text, box, show, chosen) {
+    const to = navigator.language || 'en';
+    let from = chosen;
+    if (!from) { const detected = await native('translate_detect', { text }); if (detected.language && (detected.confidence ?? 1) >= 0.5) from = detected.language; }
+    if (!from) { await pickLanguage(text, box, show); return; }
+    if (sameLanguage(from, to)) throw new Error('This message is already in your language.');
+    const plan = await native('translate_plan', { from, to });
+    const source = plan.from || from, target = plan.to || myLanguage();
+    if (!plan.route.length) throw new Error(`Translating ${languageName(source)} to ${languageName(target)} isn’t available on this phone yet.`);
+    const run = async installed => {
+      box.replaceChildren(element('small', { text: 'Translating on this phone…' }));
+      if (!window.LocalTranslate) throw new Error('Translation is still starting. Try again in a moment.');
+      show(await window.LocalTranslate.translate(text, source, target, installed));
+    };
+    if (!plan.missing.length) { await run(plan.installed); return; }
+    const yes = element('button', { class: 'text-button', type: 'button', text: `Download (${megabytes(plan.bytes)})` });
+    const no = element('button', { class: 'text-button', type: 'button', text: 'Not now' });
+    box.replaceChildren(element('small', { class: 'translate-offer', text: `${languageName(source)} → ${languageName(target)} needs a one-time download of ${megabytes(plan.bytes)} from parano1dworld.com. After that it works offline. Your messages are never sent anywhere.` }), yes, no);
+    no.onclick = () => box.remove();
+    yes.onclick = async () => {
+      box.replaceChildren(element('small', { text: `Downloading ${languageName(source)}… this can take a minute.` }));
+      try { const done = await native('translate_download', { from, to }); await run(done.installed); }
+      catch (failed) { box.replaceChildren(element('small', { text: explainError(failed?.message || 'Couldn’t download the language.') })); }
+    };
+  }
+  async function pickLanguage(text, box, show) {
+    const langs = await native('translate_languages', {});
+    const codes = [...new Set(langs.from)].filter(c => !sameLanguage(c, myLanguage())).sort((a, b) => languageName(a).localeCompare(languageName(b)));
+    const select = element('select', { class: 'translate-pick', 'aria-label': 'Message language' }, element('option', { value: '', text: 'Which language is this?' }), ...codes.map(c => element('option', { value: c, text: languageName(c) })));
+    select.onchange = () => { if (select.value) localTranslate(text, box, show, select.value).catch(failed => box.replaceChildren(element('small', { text: failed?.message || 'Couldn’t translate this message.' }))); };
+    box.replaceChildren(element('small', { text: 'Couldn’t tell which language this is.' }), select);
   }
   function hold(node, item) {
     let timer, point;
@@ -271,7 +312,7 @@ window.ChatUI = (() => {
     const day = new Date(ms), now = new Date(), yesterday = new Date(); yesterday.setDate(now.getDate() - 1);
     if (day.toDateString() === now.toDateString()) return 'Today';
     if (day.toDateString() === yesterday.toDateString()) return 'Yesterday';
-    return day.toLocaleDateString('en', { day: 'numeric', month: 'short', ...(day.getFullYear() !== now.getFullYear() ? { year: 'numeric' } : {}) });
+    return day.toLocaleDateString((window.P1WI18N?.lang || 'en'), { day: 'numeric', month: 'short', ...(day.getFullYear() !== now.getFullYear() ? { year: 'numeric' } : {}) });
   }
   function renderChat() {
     if (!chat || !state?.profile) return;
@@ -387,7 +428,7 @@ window.ChatUI = (() => {
       buttons.append(element('button', { onclick: () => ChatSafety.report(item, item.chat.startsWith('g:') ? '#parano1d' : 'Private chat') }, icon('flag'), 'Report'));
       if (!ChatSafety.isBlocked(item.sender.id)) buttons.append(element('button', { onclick: () => run(null, async () => { await ChatSafety.block(item.sender.id); $('modal').close(); toast(`${item.sender.name} blocked on this device. No report was sent.`); }) }, icon('block'), 'Block sender'));
     }
-    modal(item.sender.name, [reactions, buttons, element('p', { class: 'message-menu-meta', text: `${new Date(item.created_ms).toLocaleString('en')} · ${item.sender.id === state.profile.id ? status(item).label : item.via_nearby ? 'Received over Bluetooth' : 'Received message'}` })], 'MESSAGE');
+    modal(item.sender.name, [reactions, buttons, element('p', { class: 'message-menu-meta', text: `${new Date(item.created_ms).toLocaleString((window.P1WI18N?.lang || 'en'))} · ${item.sender.id === state.profile.id ? status(item).label : item.via_nearby ? 'Received over Bluetooth' : 'Received message'}` })], 'MESSAGE');
     $('modal').dataset.kind = 'MESSAGE ACTIONS';
   }
   async function react(item, emoji) {

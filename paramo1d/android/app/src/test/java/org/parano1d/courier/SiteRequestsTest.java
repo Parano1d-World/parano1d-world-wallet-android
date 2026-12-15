@@ -25,4 +25,24 @@ public class SiteRequestsTest {
         assertNull("minting is never offered", SiteRequests.clean(new JSONObject().put("action", "mint").put("collection_id", H)));
         assertNull(SiteRequests.clean("not an object"));
     }
+
+    @Test public void stakeLocksHaveOneExactShape() throws Exception {
+        // 13 Dec (ONE staking): {action, asset_id, units, unlock_height} and nothing else; the lock has no recipient.
+        String one = "d39e112bd3b6fb5bc3d26e9a32676a888850d11de25c8390cd8b5a18e7de4eb8";
+        JSONObject good = new JSONObject().put("action", "lock_token").put("asset_id", one).put("units", "12500000").put("unlock_height", 652433);
+        JSONObject clean = SiteRequests.cleanLock(good);
+        assertEquals("12500000", clean.getString("units"));
+        assertEquals(652433L, clean.getLong("unlock_height"));
+        Object[][] bad = {
+            {"units", 12500000}, {"units", "0"}, {"units", "012"}, {"units", "1.5"}, {"asset_id", one.toUpperCase()}, {"asset_id", "ab"},
+            {"unlock_height", "652433"}, {"unlock_height", 0}, {"unlock_height", -1}, {"unlock_height", 1.5}, {"unlock_height", true}, {"unlock_height", 9007199254740993.0},
+            {"recipient", "o1lhhsuqy5d35c3zarhnuj7kpywrke5wwsr8ukc6x8y4dvhe38vs2qzg2759"}, {"action", "transfer_token"}};
+        for (Object[] change : bad) {
+            JSONObject r = new JSONObject(good.toString()).put((String) change[0], change[1]);
+            assertNull(change[0] + "=" + change[1], SiteRequests.cleanLock(r));
+        }
+        JSONObject missing = new JSONObject(good.toString()); missing.remove("unlock_height");
+        assertNull(SiteRequests.cleanLock(missing));
+        assertNull("never a transfer", SiteRequests.clean(good));
+    }
 }

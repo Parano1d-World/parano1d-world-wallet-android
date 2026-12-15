@@ -112,12 +112,13 @@ public final class NearbyService extends Service {
         }
     };
     @Override public void onCreate() {
+        I18n.init(this);
         super.onCreate(); running = this;
         NotificationManager notifications = getSystemService(NotificationManager.class);
-        notifications.createNotificationChannel(new NotificationChannel("nearby", "Nearby messaging", NotificationManager.IMPORTANCE_LOW));
+        notifications.createNotificationChannel(new NotificationChannel("nearby", I18n.t("Nearby messaging"), NotificationManager.IMPORTANCE_LOW));
         PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         PendingIntent stop = PendingIntent.getService(this, 0, new Intent(this, NearbyService.class).setAction(STOP), PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-        Notification notification = new Notification.Builder(this, "nearby").setSmallIcon(org.parano1d.courier.R.drawable.ic_nearby).setContentTitle("Nearby messaging is on").setContentText("Carry messages to people and the network.").setContentIntent(open).setOngoing(true).addAction(new Notification.Action.Builder(null, "Turn off", stop).build()).build();
+        Notification notification = new Notification.Builder(this, "nearby").setSmallIcon(org.parano1d.courier.R.drawable.ic_nearby).setContentTitle(I18n.t("Nearby messaging is on")).setContentText(I18n.t("Carry messages to people and the network.")).setContentIntent(open).setOngoing(true).addAction(new Notification.Action.Builder(null, I18n.t("Turn off"), stop).build()).build();
         startForeground(71, notification);
         try {
             if (!permitted(this)) throw new IOException("Allow access to nearby devices to use Nearby");

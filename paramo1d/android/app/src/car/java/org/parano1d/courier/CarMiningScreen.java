@@ -53,6 +53,7 @@ final class CarMiningScreen extends Screen implements DefaultLifecycleObserver {
 
     CarMiningScreen(@NonNull CarContext context) {
         super(context);
+        I18n.init(context);
         getLifecycle().addObserver(this);
     }
 
@@ -164,7 +165,7 @@ final class CarMiningScreen extends Screen implements DefaultLifecycleObserver {
     }
     @SuppressWarnings("deprecation")
     private MessageTemplate message(String title, String text) {
-        return new MessageTemplate.Builder(text).setTitle(title).setHeaderAction(Action.APP_ICON).setIcon(icon(R.drawable.car_info, CarColor.DEFAULT)).build();
+        return new MessageTemplate.Builder(text).setTitle(I18n.t(title)).setHeaderAction(Action.APP_ICON).setIcon(icon(R.drawable.car_info, CarColor.DEFAULT)).build();
     }
 
     @SuppressWarnings("deprecation") // GridTemplate title/header/action strip: still supported by every car host
@@ -172,10 +173,10 @@ final class CarMiningScreen extends Screen implements DefaultLifecycleObserver {
         Context context = app();
         JSONArray rigs = Mining.list(context);
         if (rigs.length() == 0) {
-            ItemList sample = new ItemList.Builder().addItem(new GridItem.Builder().setTitle("Sample computer").setText("Sample · Idle")
+            ItemList sample = new ItemList.Builder().addItem(new GridItem.Builder().setTitle(I18n.t("Sample computer")).setText(I18n.t("Sample · Idle"))
                 .setImage(icon(R.drawable.car_idle, CarColor.DEFAULT), GridItem.IMAGE_TYPE_ICON)
                 .setOnClickListener(() -> toast("This is a sample. Pair your own computer in Parano1d on your phone when you're parked.")).build()).build();
-            return new GridTemplate.Builder().setTitle("Mining · sample").setHeaderAction(Action.APP_ICON).setSingleList(sample).build();
+            return new GridTemplate.Builder().setTitle(I18n.t("Mining · sample")).setHeaderAction(Action.APP_ICON).setSingleList(sample).build();
         }
         if (blocked()) return message("Mining", "Mining isn't shown in the car while Offline mode or App VPN is on in Parano1d.");
         if (!VoiceControls.carStatus(context))
@@ -189,7 +190,7 @@ final class CarMiningScreen extends Screen implements DefaultLifecycleObserver {
             String id = rig.optString("id"), label = rig.optString("label", "Mining computer");
             JSONObject result = results.get(id);
             String text = id.equals(busy) ? "Sending…" : line(result);
-            GridItem.Builder item = new GridItem.Builder().setTitle(label.isEmpty() ? "Mining computer" : label);
+            GridItem.Builder item = new GridItem.Builder().setTitle(label.isEmpty() ? I18n.t("Mining computer") : label);
             if (text == null) { item.setLoading(true); list.addItem(item.build()); continue; }
             anyKnown = true;
             int drawable; CarColor tint;
@@ -197,17 +198,17 @@ final class CarMiningScreen extends Screen implements DefaultLifecycleObserver {
             else if (running(result)) { drawable = R.drawable.car_mining; tint = CarColor.GREEN; }
             else if (result != null && result.has("status")) { drawable = R.drawable.car_idle; tint = CarColor.DEFAULT; }
             else { drawable = R.drawable.car_offline; tint = CarColor.YELLOW; }
-            list.addItem(item.setText(text).setImage(icon(drawable, tint), GridItem.IMAGE_TYPE_ICON).setOnClickListener(() -> tap(rig)).build());
+            list.addItem(item.setText(I18n.t(text)).setImage(icon(drawable, tint), GridItem.IMAGE_TYPE_ICON).setOnClickListener(() -> tap(rig)).build());
         }
-        GridTemplate.Builder grid = new GridTemplate.Builder().setTitle("Mining").setHeaderAction(Action.APP_ICON)
-            .setActionStrip(new ActionStrip.Builder().addAction(new Action.Builder().setTitle("Refresh").setOnClickListener(this::refresh).build()).build());
+        GridTemplate.Builder grid = new GridTemplate.Builder().setTitle(I18n.t("Mining")).setHeaderAction(Action.APP_ICON)
+            .setActionStrip(new ActionStrip.Builder().addAction(new Action.Builder().setTitle(I18n.t("Refresh")).setOnClickListener(this::refresh).build()).build());
         if (!anyKnown && checking) return grid.setLoading(true).build();
         return grid.setSingleList(list.build()).build();
     }
 
     // ------------------------------------------------------------------ start / stop
 
-    private void toast(String text) { main.post(() -> CarToast.makeText(getCarContext(), text, CarToast.LENGTH_LONG).show()); }
+    private void toast(String text) { main.post(() -> CarToast.makeText(getCarContext(), I18n.t(text), CarToast.LENGTH_LONG).show()); }
 
     private void tap(JSONObject rig) {
         String id = rig.optString("id"), name = rig.optString("label", "your computer");
@@ -261,9 +262,9 @@ final class CarMiningScreen extends Screen implements DefaultLifecycleObserver {
         @SuppressWarnings("deprecation")
         @NonNull @Override public Template onGetTemplate() {
             String text = stop ? "Stop mining on " + name + "?" : "Start mining on " + name + "? Only start if nothing else is mining on its GPUs.";
-            return new MessageTemplate.Builder(text).setTitle(stop ? "Stop mining" : "Start mining").setHeaderAction(Action.BACK)
-                .addAction(new Action.Builder().setTitle(stop ? "Stop" : "Start").setOnClickListener(() -> { getScreenManager().pop(); go.run(); }).build())
-                .addAction(new Action.Builder().setTitle("Cancel").setOnClickListener(() -> getScreenManager().pop()).build())
+            return new MessageTemplate.Builder(text).setTitle(I18n.t(stop ? "Stop mining" : "Start mining")).setHeaderAction(Action.BACK)
+                .addAction(new Action.Builder().setTitle(I18n.t(stop ? "Stop" : "Start")).setOnClickListener(() -> { getScreenManager().pop(); go.run(); }).build())
+                .addAction(new Action.Builder().setTitle(I18n.t("Cancel")).setOnClickListener(() -> getScreenManager().pop()).build())
                 .build();
         }
     }

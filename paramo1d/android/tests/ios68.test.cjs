@@ -74,7 +74,7 @@ const calls = (page, op) => page.evaluate(o => testCalls.filter(c => c.op === o)
     await page.evaluate(() => showSettings());
     assert.equal(await page.locator('.parano1d-mode #privacy-level-row').count(), 1, 'Privacy level under the Parano1d switch');
     assert.match(await page.locator('#privacy-level-row').innerText(), /Privacy level[\s\S]*Private · Recommended/);
-    assert.deepEqual(await page.locator('#modal-content .settings-group:not(.parano1d-mode) .settings-row strong').evaluateAll(n => n.slice(0, 5).map(x => x.textContent)),
+    assert.deepEqual(await page.locator('#modal-content .settings-group:not(.parano1d-mode) .settings-row strong').evaluateAll(n => n.map(x => x.textContent).filter(t => t !== 'Move or sync devices').slice(0, 5)), // 12 Dec: Move or sync devices sits beside them
       ['Security', 'Privacy and network', 'Wallet', 'Chat', 'Look and device']);
     assert.equal(await page.locator('#modal-content .settings-row:not(:has(.row-icon))').count(), 0, 'every row has an icon');
     await shot(page, 'settings-home');
@@ -317,6 +317,12 @@ const calls = (page, op) => page.evaluate(o => testCalls.filter(c => c.op === o)
     await cs.waitForFunction(() => document.querySelector('#cold-setup-step')?.textContent === 'STEP 2 OF 6');
     assert.equal(await cs.locator('#cold-setup-next').isDisabled(), true);
     await shot(cs, 'cold-setup-offline');
+    // 13 Dec (iOS 92/290): Bluetooth this app isn't allowed to use counts as off for this app.
+    await cs.evaluate(() => coldSet({ network: false, bluetooth: 'off_app', offline: true }));
+    await cs.waitForFunction(() => !document.querySelector('#cold-setup-next')?.disabled);
+    assert.match(await cs.locator('#cold-setup-checks').innerText(), /Off for this app: Bluetooth access isn’t allowed, so it can’t use Bluetooth\./);
+    await cs.evaluate(() => coldSet({ network: false, bluetooth: 'unknown', offline: false }));
+    await cs.waitForFunction(() => document.querySelector('#cold-setup-next')?.disabled);
     await cs.evaluate(() => coldSet({ network: false, bluetooth: 'off', offline: true }));
     await cs.waitForFunction(() => !document.querySelector('#cold-setup-next')?.disabled);
     assert.equal(await cs.locator('#cold-setup-checks .cold-check.ok').count(), 2, 'live checks turn green');

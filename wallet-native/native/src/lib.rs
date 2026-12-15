@@ -12,6 +12,7 @@ use noid_poseidon2b::native::compression::Poseidon2bSponge;
 mod messaging;
 mod payment_journal;
 mod payment;
+mod stake_lock;
 
 const LIMIT: usize = 9 * 1024 * 1024;
 // Matches desktop MasterSecret and Paramo1d derivation at address index 0.
@@ -108,9 +109,16 @@ fn run(input: &[u8], secret: Option<&[u8]>) -> Result<Value,String> {
             let key=derive_secret(&bytes, index);
             Ok(json!({"address":derive_address(&key).to_bech32()}))
         }
+        Some("plan_lock") => stake_lock::plan_lock(&request),
         Some("review") | Some("authorize") => {
             let plan: NativeOperationPlan=serde_json::from_value(request["operation"].clone()).map_err(|_|"Invalid operation plan")?;
             let (value, digest)=review(&plan)?;
+            // ONE staking (13 Dec, as the website engine and iOS 287/89): a stake is signed only as exactly the
+            // approved lock, and a native plan signed without lock terms can never lock anything.
+            match request.get("expected_lock") {
+                Some(terms) if !terms.is_null() => stake_lock::verify_lock(&plan,&stake_lock::ExpectedLock::parse(terms)?)?,
+                _ => stake_lock::refuse_hidden_lock(&plan)?,
+            }
             if request["op"] == "review" { return Ok(json!({"review":value,"review_hash":digest})); }
             if request["approved_review_hash"].as_str()!=Some(digest.as_str()) { return Err("Approval does not match canonical review".into()); }
             let bytes=Zeroizing::new(<[u8;32]>::try_from(secret.ok_or("Missing secret")?).map_err(|_|"Secret length")?);
@@ -141,6 +149,8 @@ fn run(input: &[u8], secret: Option<&[u8]>) -> Result<Value,String> {
         _ => Err("Unsupported native operation".into())
     }
 }
+#[cfg(test)]
+pub(crate) fn run_for_tests(input:&[u8],secret:Option<&[u8]>)->Result<Value,String>{ run(input,secret) }
 /// Input points to length readable bytes; optional secret points to exactly 32 bytes.
 /// All outputs must be freed through paranoid_ios_free. Serialize calls off main thread.
 #[no_mangle]

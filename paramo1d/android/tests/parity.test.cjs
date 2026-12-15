@@ -855,14 +855,30 @@ const calls = (page, op) => page.evaluate((o) => testCalls.filter(c => c.op === 
       checks.push('iOS 229: a found receipt of a sent payment is verified in the background, no screen open');
       await pg.evaluate(() => showHistory());
       await pg.locator('#history-list .send-row').first().waitFor();
-      const rows = await pg.locator('#history-list > *').evaluateAll(n => n.map(x => x.innerText.replace(/\s+/g, ' ')));
-      const old = rows.findIndex(r => /6161/.test(r)), failedAt = rows.findIndex(r => /2\.000000/.test(r)), doneAt = rows.findIndex(r => /3\.000000/.test(r));
-      const failed = rows[failedAt], done = rows[doneAt];
-      assert.match(rows[old], /−1\.000000 NOID.*Sent · confirming.*Pending/i);
-      assert(rows.slice(0, old + 1).every(r => /Pending/i.test(r)) && old < failedAt && old < doneAt, 'a pending transfer stays pinned at the top, however old');
-      assert.match(failed, /Didn’t go through · the coins are back in your balance \(block 300,050\).*Failed/i);
-      assert.match(done, /Completed · its coins are spent in your verified balance \(block 300,060\)/); assert.doesNotMatch(done, /Pending|Failed/i);
-      assert(rows.indexOf(done) < rows.indexOf(failed), 'one sort key per row: newer block first');
+      // 14 Dec (as iOS 99): compact rows (title, time, amount, a pill only when pending or failed) in day groups; the
+      // full outcome is in the row's summary.
+      const rowsOf = () => pg.locator('#history-list .receipt-row').evaluateAll(n => n.map(x => ({ txid: x.dataset.txid, text: x.innerText.replace(/\s+/g, ' ') })));
+      const rows = await rowsOf();
+      const old = rows.findIndex(r => r.txid === '61'.repeat(32)), failedAt = rows.findIndex(r => r.txid === '62'.repeat(32)), doneAt = rows.findIndex(r => r.txid === '63'.repeat(32));
+      const failed = rows[failedAt].text, done = rows[doneAt].text;
+      assert.match(rows[old].text, /Sending.*−1\.000000 NOID.*Pending/i);
+      assert(rows.slice(0, old + 1).every(r => /Pending/i.test(r.text)) && old < failedAt && old < doneAt, 'a pending transfer stays pinned at the top, however old');
+      assert.equal(await pg.locator('#history-list .history-day').first().innerText(), 'PENDING');
+      assert.match(failed, /Didn’t go through.*−2\.000000 NOID.*Failed/i);
+      assert.match(done, /Sent.*−3\.000000 NOID/); assert.doesNotMatch(done, /Pending|Failed/i);
+      assert(doneAt < failedAt, 'one sort key per row: newer block first');
+      await pg.locator(`#history-list .receipt-row[data-txid="${'62'.repeat(32)}"]`).click();
+      assert.match(await pg.locator('#payment-status-text').innerText(), /Didn’t go through · the coins are back in your balance \(block 300,050\)/);
+      assert.equal(await pg.locator('#payment-details').getAttribute('open'), null, 'the ID is folded under Details');
+      const sentCard = await pg.locator('#modal').innerText();
+      assert.match(sentCard, /You sent[\s\S]*2\.000000 NOID[\s\S]*Amount sent[\s\S]*Network fee[\s\S]*0\.009000 NOID[\s\S]*Total[\s\S]*2\.009000 NOID/, 'iOS 101: the tile, then amount, fee and total');
+      await pg.evaluate(() => showHistory()); await pg.locator('#history-list .send-row').first().waitFor();
+      await pg.locator(`#history-list .receipt-row[data-txid="${'63'.repeat(32)}"]`).click();
+      assert.match(await pg.locator('#payment-status-text').innerText(), /Completed · its coins are spent in your verified balance \(block 300,060\)/);
+      await pg.evaluate(() => showHistory()); await pg.locator('#history-list .send-row').first().waitFor();
+      await pg.click('#history-filter-received');
+      assert.equal(await pg.locator('#history-list .send-row').count(), 0, 'Received leaves out what this phone sent');
+      await pg.click('#history-filter-all');
       await shot(pg, 'history-tags');
       // The settled ones are no longer Pending on Home.
       await pg.evaluate(() => $('modal').close());

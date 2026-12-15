@@ -54,7 +54,7 @@ const GiftThemes = (() => {
         t.heading ? element('div', { class: 'gc-heading', text: t.key === 'arcade' ? t.heading.toUpperCase() : t.heading }) : '',
         element('div', { class: 'gc-grow' }),
         amount == null ? element('div', { class: 'gc-amount gc-amount-text' }, element('strong', { text: 'A NOID gift for you' }))
-          : element('div', { class: 'gc-amount' }, element('strong', { text: amount }), element('span', { text: 'NOID' })),
+          : element('div', { class: 'gc-amount' + (String(amount).length > 13 ? ' gc-amount-xlong' : String(amount).length > 9 ? ' gc-amount-long' : '') }, element('strong', { text: amount }), element('span', { text: 'NOID' })),
         element('div', { class: 'gc-lines' },
           to ? element('div', { class: 'gc-to', text: `For ${to}` }) : '',
           message ? element('div', { class: 'gc-message', text: message }) : '',

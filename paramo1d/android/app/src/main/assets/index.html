@@ -4,11 +4,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="theme-color" content="#00ff80">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
   <title>Parano1d</title>
   <link rel="stylesheet" href="app.css">
   <link rel="stylesheet" href="gift-themes.css">
   <link rel="stylesheet" href="giftcards.css">
+  <link rel="stylesheet" href="social.css">
+  <script src="i18n.js"></script>
   <script src="edition.js"></script>
   <script src="storage-shim.js"></script>
   <script src="qrcode.js" defer></script>
@@ -25,14 +27,18 @@
   <script src="reorder.js" defer></script>
   <script src="settings-ui.js" defer></script>
   <script src="contacts-plus.js" defer></script>
+  <script src="wallet-link.js" defer></script>
   <script src="giftcard-v2.js" defer></script>
   <script src="gift-themes.js" defer></script>
   <script src="amount-entry.js" defer></script>
   <script src="payments.js" defer></script>
   <script src="giftcards.js" defer></script>
+  <script src="social.js" defer></script>
   <script src="app.js" defer></script>
   <script src="cold-wallet.js" defer></script>
+  <script src="move.js" defer></script>
   <script src="mining.js" defer></script>
+  <script type="module" src="translate/local-translate.js"></script>
 </head>
 <body>
   <div id="app">
@@ -125,6 +131,7 @@
     <nav class="mobile-tabs" aria-label="Main navigation"><button data-tab="wallet" class="active"><span><svg class="icon" aria-hidden="true"><use href="icons.svg#home"></use></svg></span>Home</button><button data-tab="nfts"><span><svg class="icon" aria-hidden="true"><use href="icons.svg#layers"></use></svg></span>NFTs</button><button data-tab="chat"><span><svg class="icon" aria-hidden="true"><use href="icons.svg#chat"></use></svg></span>Chat</button><button data-tab="ecosystem"><span><svg class="icon" aria-hidden="true"><use href="icons.svg#compass"></use></svg></span>Ecosystem</button><button data-tab="mining" hidden><span><i class="pickaxe-glyph" aria-hidden="true"></i></span>Mining</button></nav>
   </div>
 
+  <div id="move-view" class="onboarding move-view" hidden></div>
   <div id="onboarding" class="onboarding" hidden><div class="onboarding-inner"><div id="setup-view" class="setup-view" aria-live="polite"></div></div></div>
   <dialog id="modal"><div class="modal-heading"><span id="modal-eyebrow" class="eyebrow">PARAMO1D</span><button id="close-modal" class="icon-button" aria-label="Close"><svg class="icon" aria-hidden="true"><use href="icons.svg#close"></use></svg></button></div><h2 id="modal-title"></h2><div id="modal-content"></div></dialog>
   <div id="toast" role="status" hidden></div>

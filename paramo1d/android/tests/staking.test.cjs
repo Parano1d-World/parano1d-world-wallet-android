@@ -1,0 +1,138 @@
+// ONE staking (handoff-ios-android-1213-one-staking §3): a token output whose unlock_height is above the verified height
+// is locked. It counts in the total, never in what can be sent, and the wallet says when it opens. A site's lock request
+// is refused (4200) in WalletLinkHubTest; here: Home, the Send screen and a site's transfer request.
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
+const { bridge, server, output } = require('./ui.test.cjs');
+
+const ME = 'o1fixture-alice', ONE = 'd39e112bd3b6fb5bc3d26e9a32676a888850d11de25c8390cd8b5a18e7de4eb8';
+const TO = 'o1nlk24kspy066fhe68kukqmjv6du082utgsld48ns74mp9ar7f8dq3cndeu';
+(async () => {
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const browser = await chromium.launch({ executablePath: process.env.CHROME || '/usr/bin/google-chrome', headless: true, args: ['--no-sandbox', '--disable-background-networking', '--disable-component-update', '--disable-sync', '--no-first-run'] });
+  const errors = [], checks = [];
+  try {
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+    page.on('pageerror', e => errors.push(e.stack || e.message));
+    await bridge(page);
+    await page.addInitScript(([me, one]) => {
+      window.testKeepHome = true; window.testCalls = [];
+      const base = window.Paramo1d.request.bind(window.Paramo1d);
+      const out = (units, unlock) => ({ type: 'token', asset_id: one, owner: me, units, unlock_height: String(unlock), metadata_hash: 'one' });
+      window.testAssets = { installed: true, holdings: { height: 1000, items: [out('5000000', 0), out('12500000', 2000), out('1000000', 900), out('2500000', 1500)], collections: [] }, listings: { items: [] }, markets: { items: [] } };
+      window.Paramo1d.request = (id, encoded) => {
+        const r = JSON.parse(encoded); window.testCalls.push(r);
+        const reply = result => queueMicrotask(() => window.paramo1dReply(id, { ok: true, result: JSON.parse(JSON.stringify(result)) }));
+        if (r.op === 'asset_pending') return reply({ entries: [] });
+        if (r.op === 'assets') return reply(window.testAssets);
+        if (r.op === 'asset_media') return reply({ name: 'ONE', symbol: 'ONE' });
+        if (r.op === 'asset_send_prepare' && r.action === 'lock_token') return reply({ review: { txid: 'ab'.repeat(32), fee_micronoid: '9000' }, review_hash: 'cd'.repeat(32), request: { action: 'transfer_token', asset_id: r.asset_id, units: r.units, recipient: me }, lock: { asset_id: r.asset_id, units: r.units, unlock_height: r.unlock_height }, candidate_height: 1001, expires_in_ms: 60000 });
+        if (r.op === 'asset_send_approve') {
+          // 14 Dec: the first approval can meet a new block whose terms differ; the phone answers with a new review.
+          if (window.testNewBlock && r.review_hash === 'cd'.repeat(32)) { window.testNewBlock = false; return reply({ needs_approval: true, review: { txid: 'ef'.repeat(32), fee_micronoid: '12000' }, review_hash: '12'.repeat(32), request: { action: 'transfer_token', asset_id: one, units: '5000000', recipient: me }, lock: { asset_id: one, units: '5000000', unlock_height: 21161 }, candidate_height: 1002, expires_in_ms: 60000 }); }
+          return reply({ txid: r.review_hash === '12'.repeat(32) ? 'ef'.repeat(32) : 'ab'.repeat(32), submitted: true });
+        }
+        return base(id, encoded);
+      };
+    }, [ME, ONE]);
+    await page.goto(`http://127.0.0.1:${server.address().port}/`);
+    await page.waitForFunction(() => typeof state === 'object' && !!state?.profile);
+    await page.evaluate(() => { testState.chain = { height: 1000, balance: '1.000000' }; testState.backup_saved = true; paramo1dUpdate(JSON.parse(JSON.stringify(testState))); });
+    const row = page.locator('#token-rows .token-row').first();
+    await row.waitFor();
+    assert.match(await row.innerText(), /21\.000000/, 'locked ONE counts in the total');
+    const locked = await row.locator('.asset-locked').innerText();
+    assert.match(locked, /^15 locked · unlocks ~.+$/, '15 Dec: short line, the earliest unlock date');
+    checks.push('Home: total includes locked ONE; “N locked · unlocks ~<date>” with the earliest unlock');
+    await page.screenshot({ path: path.join(output, 'staking-home.png') });
+
+    await row.click();
+    await page.getByText(/6\.000000 can be sent; 15\.000000 locked/).waitFor();
+    const staked = await page.locator('#staked-section').innerText();
+    assert.match(staked, /STAKED[\s\S]*2\.500000 staked[\s\S]*Unlocks #1,500[\s\S]*12\.500000 staked[\s\S]*Unlocks #2,000/, '15 Dec (iOS 103): the token page lists each locked amount, soonest first');
+    const fields = page.locator('#modal input');
+    await fields.nth(0).fill(TO); await fields.nth(1).fill('7');
+    await page.locator('#modal .primary-button').first().click();
+    await page.getByText('That is more than you can send now. Locked tokens can’t be sent until their unlock block.').waitFor();
+    assert.equal(page.isClosed(), false);
+    assert.equal((await page.evaluate(() => window.testCalls)).filter(c => c.op === 'asset_send_prepare').length, 0, 'nothing prepared above what can be sent');
+    checks.push('Send: shows what can be sent and what is locked; more than the unlocked amount is refused before any plan');
+    await page.evaluate(() => $('modal').close());
+
+    // A linked site's transfer request for more than the unlocked amount is refused before the plan.
+    const answered = await page.evaluate((one) => new Promise(resolve => AssetSendUI.siteReview({ action: 'transfer_token', asset_id: one, units: '7000000', recipient: 'o1nlk24kspy066fhe68kukqmjv6du082utgsld48ns74mp9ar7f8dq3cndeu' }, { host: 'parano1dworld.com', origin: 'https://parano1dworld.com' }, resolve)), ONE);
+    assert.equal(answered, null, 'the site gets a no');
+    assert.equal((await page.evaluate(() => window.testCalls)).filter(c => c.op === 'asset_send_prepare').length, 0);
+    checks.push('Wallet Link transfer request above the unlocked amount: refused, nothing prepared');
+
+    // A site's lock request (13 Dec, internal edition): checks first, then the wallet's own stake review.
+    const lockAsk = (units, at) => page.evaluate(([one, units, at]) => new Promise(resolve => { window.lockDone = resolve; AssetSendUI.siteReview({ action: 'lock_token', asset_id: one, units, unlock_height: at }, { host: 'parano1dworld.com', origin: 'https://parano1dworld.com' }, txid => resolve(txid)); }), [ONE, units, at]);
+    assert.equal(await lockAsk('7000000', 1500), null, 'more than the unlocked ONE is refused');
+    assert.equal(await lockAsk('1000000', 1000), null, 'an unlock block at or below the tip is refused');
+    assert.equal(await lockAsk('1000000', 1000 + 90 * 2880 + 65), null, 'longer than the longest period is refused');
+    assert.equal((await page.evaluate(() => window.testCalls)).filter(c => c.op === 'asset_send_prepare').length, 0, 'nothing planned for a refused lock');
+    const answer = page.evaluate(([one]) => new Promise(resolve => AssetSendUI.siteReview({ action: 'lock_token', asset_id: one, units: '5000000', unlock_height: 21161 }, { host: 'parano1dworld.com', origin: 'https://parano1dworld.com' }, resolve)), [ONE]);
+    await page.locator('#stake-approve').waitFor();
+    const text = await page.locator('#modal').innerText();
+    for (const line of ['Stake ONE (lock tokens)', 'Requested by', 'parano1dworld.com', '5.000000 No One', '21,161 · about', 'Your own address', 'Not possible'])
+      assert.ok(text.includes(line), `stake review shows "${line}"`);
+    await page.screenshot({ path: path.join(output, 'staking-review.png') });
+    assert.equal(await page.locator('#stake-approve').isDisabled(), true, 'needs the tick and the last 4 characters');
+    await page.check('#stake-confirm');
+    assert.equal(await page.locator('#stake-approve').isDisabled(), true);
+    const mine = await page.evaluate(() => state.profile.address);
+    await page.fill('#stake-last4', mine.slice(-4));
+    await page.click('#stake-approve');
+    assert.equal(await answer, 'ab'.repeat(32), 'the site gets the transaction id');
+    const approved = (await page.evaluate(() => window.testCalls)).filter(c => c.op === 'asset_send_approve').pop();
+    assert.equal(approved.confirmed_to, mine); assert.equal(approved.site_request, true); assert.equal(approved.typed_last4, mine.slice(-4));
+    checks.push('Site lock request: refused above the unlocked ONE or outside the allowed blocks; otherwise the wallet\'s stake review (lock, unlock block with date, your own address, no early unlock), tick + last 4, then the txid');
+
+    // With Hide balances on, the amount is left out of the locked line.
+    await page.evaluate(() => { hideBalances = true; renderAssets(); });
+    assert.match(await page.locator('#token-rows .asset-locked').first().innerText(), /^Part locked · unlocks ~/);
+    checks.push('Hide balances: “Part locked · unlocks ~<date>”, no amount');
+
+    // 14 Dec: a block lands during the approval and the terms change: nothing is signed, the new review is shown,
+    // the site is not answered yet, and the second approval signs the new review.
+    await page.evaluate(() => { hideBalances = false; renderAssets(); window.testNewBlock = true; window.siteAnswer = undefined; });
+    const renewed = page.evaluate(([one]) => new Promise(resolve => AssetSendUI.siteReview({ action: 'lock_token', asset_id: one, units: '5000000', unlock_height: 21161 }, { host: 'parano1dworld.com', origin: 'https://parano1dworld.com' }, txid => { window.siteAnswer = txid; resolve(txid); })), [ONE]);
+    await page.locator('#stake-approve').waitFor();
+    await page.check('#stake-confirm'); await page.fill('#stake-last4', mine.slice(-4)); await page.click('#stake-approve');
+    await page.waitForFunction(() => document.querySelector('#stake-technical')?.textContent.includes('efefefefefef'));
+    assert.equal(await page.evaluate(() => window.siteAnswer), undefined, 'the site is not answered while the new review waits');
+    assert.equal(await page.locator('#stake-confirm').isChecked(), false, 'the new review needs its own tick');
+    assert.match(await page.locator('#modal').innerText(), /0\.012000 NOID/);
+    await page.check('#stake-confirm'); await page.fill('#stake-last4', mine.slice(-4)); await page.click('#stake-approve');
+    assert.equal(await renewed, 'ef'.repeat(32), 'the second approval signs the new review');
+    const both = (await page.evaluate(() => window.testCalls)).filter(c => c.op === 'asset_send_approve').slice(-2).map(c => c.review_hash);
+    assert.deepEqual(both, ['cd'.repeat(32), '12'.repeat(32)]);
+    checks.push('New block with different terms during approval: nothing signed, the new review is shown and needs its own approval; the site gets the new transaction id');
+    assert.equal(await page.locator('#stake-technical').evaluate(d => d.open), false, 'IDs are folded under Technical details');
+
+    // 14 Dec (as iOS 98/295): a stake signed on this phone has its own history card.
+    await page.evaluate(([one]) => { state.stakes = [{ txid: 'ab'.repeat(32), asset_id: one, units: '230000000', locked_height: 1000, unlock_height: 21161, at_ms: Date.now(), fee: '0.009000', site: 'parano1dworld.com', owner: state.profile.address }];
+      state.chain = { ...(state.chain || {}), height: 1000 + 10080 }; showHistory(); }, [ONE]);
+    const card = page.locator('.stake-row').first();
+    await card.waitFor();
+    const cardText = await card.innerText();
+    assert.match(cardText, /Staked 230\.000000 No One/);
+    await page.click('#history-filter-stakes');
+    assert.equal(await page.locator('#history-list .stake-row').count(), 1, 'the Stakes chip shows the stake');
+    await page.click('#history-filter-sent');
+    assert.equal(await page.locator('#history-list .stake-row').count(), 0, 'and Sent leaves it out');
+    await page.click('#history-filter-all');
+    const bar = Number(await card.locator('.stake-bar').getAttribute('aria-valuenow'));
+    assert.ok(bar === 50, `bar halfway (${bar})`);
+    await card.click();
+    const detail = await page.locator('#modal').innerText();
+    for (const line of ['Lock period: 7 days', 'Amount staked', 'Staked 230.000000 No One', 'Locked at #1,000', 'Unlocks #21,161', 'Your wallet', 'Not possible', 'Asked by', 'parano1dworld.com', 'Technical details']) assert.ok(detail.includes(line), `stake card shows "${line}"`);
+    assert.ok(!detail.includes('abababab'), 'the txid is folded under Technical details');
+    await page.screenshot({ path: path.join(output, 'stake-history.png') });
+    checks.push('History: a stake card (Staked 230 No One, Amount staked first, Locked at #N … Unlocks #M with a bar, days left, your wallet, no early unlock, asked by); IDs under Technical details');
+    assert.deepEqual(errors, []);
+    for (const c of checks) console.log('✓ ' + c);
+    console.log(`staking: ${checks.length} checks passed`);
+  } finally { await browser.close(); server.close(); }
+})().catch(e => { console.error(e); process.exit(1); });

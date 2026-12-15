@@ -100,6 +100,7 @@ class MainActivity : ComponentActivity() {
     private val nav = mutableStateListOf<Screen>(Screen.Home)
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        Tr.init(this)
         super.onCreate(savedInstanceState)
         PhoneLink.loadSaved(this)
         handleIntent(intent)
@@ -175,22 +176,22 @@ fun Page(title: String? = null, content: ScalingLazyListScope.() -> Unit) {
     val state by PhoneLink.state.collectAsState()
     Scaffold(timeText = { TimeText() }, positionIndicator = { PositionIndicator(scalingLazyListState = listState) }) {
         ScalingLazyColumn(state = listState, modifier = Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
-            if (state?.demo == true) item { Text("DEMO DATA · no phone", color = Warn, fontSize = 10.sp) }
-            if (title != null) item { Text(title, color = Neon, fontWeight = FontWeight.Bold, fontSize = 16.sp) }
+            if (state?.demo == true) item { Text(tr("DEMO DATA · no phone"), color = Warn, fontSize = 10.sp) }
+            if (title != null) item { Text(tr(title), color = Neon, fontWeight = FontWeight.Bold, fontSize = 16.sp) }
             content()
         }
     }
 }
 
 fun ScalingLazyListScope.note(text: String, color: Color = Muted) = item {
-    Text(text, color = color, fontSize = 12.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = 8.dp))
+    Text(tr(text), color = color, fontSize = 12.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = 8.dp))
 }
 
 fun ScalingLazyListScope.action(label: String, secondary: String? = null, primary: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) = item {
     Chip(
         onClick = onClick, enabled = enabled, modifier = Modifier.fillMaxWidth(),
-        label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-        secondaryLabel = if (secondary != null) { { Text(secondary, maxLines = 2, overflow = TextOverflow.Ellipsis) } } else null,
+        label = { Text(tr(label), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        secondaryLabel = if (secondary != null) { { Text(tr(secondary), maxLines = 2, overflow = TextOverflow.Ellipsis) } } else null,
         colors = if (primary) ChipDefaults.chipColors(backgroundColor = Neon, contentColor = Color.Black, secondaryContentColor = Color.Black) else ChipDefaults.secondaryChipColors(),
     )
 }
@@ -267,12 +268,12 @@ fun HomeScreen(nav: Nav) {
                         pushStyle(androidx.compose.ui.text.SpanStyle(color = Neon)); append("1"); pop()
                         append("D")
                     }, color = Color(0xFFE6E8E7), fontWeight = FontWeight.Black, fontSize = 14.sp, letterSpacing = 0.5.sp)
-                    Text("WORLD", color = Neon, fontWeight = FontWeight.Bold, fontSize = 8.sp, letterSpacing = 3.sp)
+                    Text(tr("WORLD"), color = Neon, fontWeight = FontWeight.Bold, fontSize = 8.sp, letterSpacing = 3.sp)
                 }
             }
         }
         // Account name under the brand mark, like the phone header.
-        item { Text(if (WatchStyle.world.value) "MAIN WALLET" else "Main wallet", color = Muted, fontSize = 10.sp, letterSpacing = if (WatchStyle.world.value) 1.sp else 0.sp) }
+        item { Text(tr(if (WatchStyle.world.value) "MAIN WALLET" else "Main wallet"), color = Muted, fontSize = 10.sp, letterSpacing = if (WatchStyle.world.value) 1.sp else 0.sp) }
         val s = state
         if (s == null) { note("Open Parano1d on your phone to connect.") }
         else if (!s.hasWallet) { note("Set up your wallet in the Parano1d phone app.") }
@@ -291,9 +292,9 @@ fun HomeScreen(nav: Nav) {
                 val outline = when { cyber -> Modifier.border(2.dp, Neon.copy(alpha = 0.6f), shape); world -> Modifier.border(1.dp, Neon.copy(alpha = 0.6f), shape); else -> Modifier.border(1.dp, Neon.copy(alpha = 0.25f), shape) }
                 val figures = if (cyber) FontFamily.Monospace else FontFamily.Default
                 Column(Modifier.fillMaxWidth().then(outline).background(PanelColor, shape).padding(horizontal = 10.dp, vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(if (world) "BALANCE" else "Balance", color = Muted, fontSize = 10.sp, letterSpacing = if (world) 1.sp else 0.sp, fontFamily = figures)
-                    Text(when { s.hidden -> "Hidden"; s.balance == null -> "—"; else -> s.balance }, fontSize = 30.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis, fontFamily = figures)
-                    Text("NOID", color = Neon, fontSize = 12.sp, fontFamily = figures)
+                    Text(tr(if (world) "BALANCE" else "Balance"), color = Muted, fontSize = 10.sp, letterSpacing = if (world) 1.sp else 0.sp, fontFamily = figures)
+                    Text(when { s.hidden -> tr("Hidden"); s.balance == null -> "—"; else -> s.balance }, fontSize = 30.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis, fontFamily = figures)
+                    Text(tr("NOID"), color = Neon, fontSize = 12.sp, fontFamily = figures)
                     // USD line with the phone's wording (hidden with balances).
                     if (!s.hidden) {
                         val usd = usdValue(s.balance, s.priceUsd)
@@ -340,7 +341,7 @@ fun rememberDictation(onText: (String) -> Unit): () -> Unit {
     }
     return {
         val intent = RemoteInputIntentHelper.createActionRemoteInputIntent()
-        RemoteInputIntentHelper.putRemoteInputsExtra(intent, listOf(RemoteInput.Builder("text").setLabel("Say or type").build()))
+        RemoteInputIntentHelper.putRemoteInputsExtra(intent, listOf(RemoteInput.Builder("text").setLabel(tr("Say or type")).build()))
         launcher.launch(intent)
     }
 }
@@ -411,7 +412,7 @@ fun AmountScreen(nav: Nav, contact: Contact, request: Boolean) {
     val context = LocalContext.current
     Page(if (request) "Request from ${contact.name}" else "Send to ${contact.name}") {
         item { Text(if (amount.isEmpty()) "0" else amount, fontSize = 24.sp, fontWeight = FontWeight.Bold) }
-        item { Text("NOID", color = Neon, fontSize = 11.sp) }
+        item { Text(tr("NOID"), color = Neon, fontSize = 11.sp) }
         item { Keypad(decimal = true) { amount = edit(amount, it, 14, true) } }
         runner.error?.let { note(it, Warn) }
         action(if (runner.busy) "Checking…" else if (request) "Send request" else "Review", primary = true, enabled = amount.toBigDecimalOrNull()?.signum() == 1 && !runner.busy) {
@@ -451,9 +452,9 @@ fun ReviewScreen(nav: Nav, review: JSONObject, contact: Contact?) {
             action("Back") { nav.pop() }
         } else if (!confirmed) {
             // Step 1: the full address and the amount must be confirmed before the PIN step.
-            item { Text("SEND TO", color = Muted, fontSize = 10.sp) }
+            item { Text(tr("SEND TO"), color = Muted, fontSize = 10.sp) }
             item { Text(review.optString("to").chunked(4).joinToString(" "), color = Color.White, fontSize = 12.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = 10.dp)) }
-            item { Text("AMOUNT", color = Muted, fontSize = 10.sp) }
+            item { Text(tr("AMOUNT"), color = Muted, fontSize = 10.sp) }
             item { Text("${review.optString("amount")} NOID", color = Neon, fontSize = 22.sp, fontWeight = FontWeight.Bold) }
             note("Fee ${review.optString("fee")} NOID · Total ${review.optString("total")} NOID", Color.White)
             note("Expires in ${remaining}s")
@@ -462,7 +463,7 @@ fun ReviewScreen(nav: Nav, review: JSONObject, contact: Contact?) {
         } else {
             note("${review.optString("amount")} NOID to ${shortAddress(review.optString("to"))}", Color.White)
             note("Expires in ${remaining}s · enter wallet PIN")
-            item { Text("●".repeat(pin.length).ifEmpty { "PIN" }, color = if (pin.isEmpty()) Muted else Color.White, fontSize = 18.sp) }
+            item { Text(tr("●".repeat(pin.length).ifEmpty { "PIN" }), color = if (pin.isEmpty()) Muted else Color.White, fontSize = 18.sp) }
             item { Keypad(decimal = false) { pin = edit(pin, it, 8, false) } }
             runner.error?.let { note(it, Warn) }
             action(if (runner.busy) "Signing on phone…" else "Confirm and send", primary = true, enabled = pin.length >= 4 && !runner.busy) {
@@ -531,7 +532,7 @@ fun ReceiveScreen() {
     Page("Receive NOID") {
         if (qr == null) note("Open Parano1d on your phone to load your address.")
         else {
-            item { Image(qr.asImageBitmap(), contentDescription = "Wallet address QR code", modifier = Modifier.size(120.dp).background(Color.White).padding(4.dp)) }
+            item { Image(qr.asImageBitmap(), contentDescription = tr("Wallet address QR code"), modifier = Modifier.size(120.dp).background(Color.White).padding(4.dp)) }
             note(shortAddress(address), Color.White)
         }
     }
@@ -608,10 +609,10 @@ fun ConversationScreen(nav: Nav, chat: String, name: String) {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 6.dp), horizontalAlignment = if (m.optBoolean("mine")) Alignment.End else Alignment.Start) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (!m.optBoolean("mine")) Text(m.optString("sender"), color = Neon, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        if (m.optLong("time") > 0) Text("  " + ago(m.optLong("time")), color = Muted, fontSize = 9.sp)
+                        if (m.optLong("time") > 0) Text(tr("  " + ago(m.optLong("time"))), color = Muted, fontSize = 9.sp)
                     }
                     Text(m.optString("text"), fontSize = 13.sp, color = Color.White)
-                    if (m.optString("type") == "invoice" && m.optBoolean("declined")) Text("Declined", color = Muted, fontSize = 10.sp)
+                    if (m.optString("type") == "invoice" && m.optBoolean("declined")) Text(tr("Declined"), color = Muted, fontSize = 10.sp)
                 }
             }
             if (m.optString("type") == "invoice" && m.optBoolean("payable")) {
@@ -699,7 +700,7 @@ fun PinScreen(nav: Nav, then: Screen) {
     var pin by remember { mutableStateOf("") }
     val runner = rememberRunner(nav, Screen.Pin(then))
     Page("Wallet PIN") {
-        item { Text("●".repeat(pin.length).ifEmpty { "Enter PIN" }, color = if (pin.isEmpty()) Muted else Color.White, fontSize = 18.sp) }
+        item { Text(tr("●".repeat(pin.length).ifEmpty { "Enter PIN" }), color = if (pin.isEmpty()) Muted else Color.White, fontSize = 18.sp) }
         item { Keypad(decimal = false) { pin = edit(pin, it, 8, false) } }
         runner.error?.let { note(it, Warn) }
         action(if (runner.busy) "Checking…" else "Unlock", primary = true, enabled = pin.length >= 4 && !runner.busy) {

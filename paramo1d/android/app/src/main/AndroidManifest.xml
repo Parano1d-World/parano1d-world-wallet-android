@@ -22,7 +22,7 @@
     <queries>
         <intent><action android:name="android.intent.action.SENDTO" /><data android:scheme="mailto" /></intent>
     </queries>
-    <application android:label="Parano1d World Wallet" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher" android:theme="@style/Paramo1dTheme"
+    <application android:label="Parano1d World Wallet" android:localeConfig="@xml/locales_config" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher" android:theme="@style/Paramo1dTheme"
         android:allowBackup="false" android:fullBackupContent="false" android:dataExtractionRules="@xml/data_extraction_rules" android:usesCleartextTraffic="false"
         android:networkSecurityConfig="@xml/network_security_config" android:supportsRtl="true">
         <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.shared" android:exported="false" android:grantUriPermissions="true">
@@ -52,7 +52,9 @@
             <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
             <intent-filter><action android:name="android.intent.action.VIEW"/><category android:name="android.intent.category.DEFAULT"/><category android:name="android.intent.category.BROWSABLE"/><data android:scheme="paramo1d" android:host="contact"/><data android:scheme="paramo1d" android:host="pay"/><data android:scheme="paramo1d" android:host="mining"/><data android:scheme="paramo1d" android:host="claim"/></intent-filter>
             <!-- Rig pairing QR (iOS 185), tap-to-open gift card links (/gift/<design>#…) and, in the internal edition only, Wallet Link (/walletlink#p1wc1…). Opens straight in the app once parano1dworld.com publishes /.well-known/assetlinks.json; until then it opens the website. -->
-            <intent-filter android:autoVerify="true"><action android:name="android.intent.action.VIEW"/><category android:name="android.intent.category.DEFAULT"/><category android:name="android.intent.category.BROWSABLE"/><data android:scheme="https" android:host="parano1dworld.com" android:pathPrefix="/mining/pair/"/><data android:scheme="https" android:host="parano1dworld.com" android:pathPrefix="/gift/"/></intent-filter>
+            <intent-filter android:autoVerify="true"><action android:name="android.intent.action.VIEW"/><category android:name="android.intent.category.DEFAULT"/><category android:name="android.intent.category.BROWSABLE"/><data android:scheme="https" android:host="parano1dworld.com" android:pathPrefix="/mining/pair/"/><data android:scheme="https" android:host="parano1dworld.com" android:pathPrefix="/gift/"/><data android:scheme="https" android:host="parano1dworld.com" android:path="/walletlink"/></intent-filter>
+            <!-- One-tap Wallet Link host (9 Dec): a website on the same phone opens the app directly. -->
+            <intent-filter android:autoVerify="true"><action android:name="android.intent.action.VIEW"/><category android:name="android.intent.category.DEFAULT"/><category android:name="android.intent.category.BROWSABLE"/><data android:scheme="https" android:host="go.parano1dworld.com" android:path="/walletlink"/></intent-filter>
         </activity>
     </application>
 </manifest>

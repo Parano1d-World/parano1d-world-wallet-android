@@ -40,6 +40,8 @@ final class WalletLinkHub {
         final int status;
         RelayFailure(int status, String message) { super(message); this.status = status; }
     }
+    /** Rule 7 (11 Dec): only this wallet's own wording is ever shown; whatever text the relay sends is ignored. */
+    static RelayFailure relayFailure(int status) { return new RelayFailure(status, "Wallet Link is not answering."); }
 
     private static final okhttp3.OkHttpClient client = new okhttp3.OkHttpClient.Builder()
         .followRedirects(false).followSslRedirects(false).cookieJar(okhttp3.CookieJar.NO_COOKIES)
@@ -56,7 +58,7 @@ final class WalletLinkHub {
                 while ((n = in.read(buffer)) >= 0) { if (out.size() + n > 1024 * 1024) throw new Exception("Wallet Link reply too large"); out.write(buffer, 0, n); }
                 try { json = new JSONObject(out.toString(StandardCharsets.UTF_8.name())); } catch (Exception notJson) { json = new JSONObject(); }
             }
-            if (!response.isSuccessful() || !json.optBoolean("ok")) throw new RelayFailure(response.code(), json.optString("error", "Wallet Link is not answering."));
+            if (!response.isSuccessful() || !json.optBoolean("ok")) throw relayFailure(response.code());
             return json;
         }
     }
@@ -76,6 +78,46 @@ final class WalletLinkHub {
     /** A site's transfer request waiting for the wallet's own review (one at a time). */
     private static JSONObject pendingRequest; private static java.util.concurrent.CompletableFuture<String> requestAnswer;
 
+    /**
+     * Rule 5 (11 Dec, as iOS 85): three rejections within two minutes end the link. "Don't connect" and a transfer
+     * request that ends without a transfer both count. Kept in memory only.
+     */
+    static final class Refusals {
+        static final long WINDOW_MS = 2 * 60_000L;
+        static final int LIMIT = 3;
+        private final Map<String, java.util.ArrayDeque<Long>> seen = new HashMap<>();
+        /** Records one rejection; true when it is the third within the window (the count then starts again). */
+        synchronized boolean refused(String origin, long now) {
+            java.util.ArrayDeque<Long> times = seen.computeIfAbsent(origin, o -> new java.util.ArrayDeque<>());
+            while (!times.isEmpty() && (now - times.peekFirst() >= WINDOW_MS || now < times.peekFirst())) times.pollFirst();
+            times.addLast(now);
+            if (times.size() < LIMIT) return false;
+            seen.remove(origin); return true;
+        }
+        synchronized void clear(String origin) { seen.remove(origin); }
+        synchronized void clearAll() { seen.clear(); }
+    }
+    static final Refusals refusals = new Refusals();
+    /** Each linked site keeps one quiet connection open; more than this is refused until one is disconnected. */
+    static final int MAX_LINKS = 12;
+    /** Ends every link with this site name (each told "bye"). */
+    static void endLinksFor(String origin) {
+        java.util.List<String> sids = new java.util.ArrayList<>();
+        synchronized (WalletLinkHub.class) {
+            try { JSONArray a = links(); for (int i = 0; i < a.length(); i++) if (origin.equals(a.getJSONObject(i).optString("origin"))) sids.add(a.getJSONObject(i).getString("sid")); }
+            catch (Exception ignored) { }
+        }
+        for (String sid : sids) disconnect(sid, true);
+    }
+    private static void endAfterRejections(String origin) {
+        endLinksFor(origin);
+        synchronized (WalletLinkHub.class) { notice = "The link with " + WalletLink.host(origin) + " has ended: it was turned down three times in two minutes. Link again from the site if you meant to."; }
+        if (host != null) host.changed();
+    }
+    private static String waiting(JSONObject pending, String origin) {
+        return pending != null && !origin.equals(pending.optString("origin")) ? "Another site's request is waiting in the wallet. Answer it there first." : "A request from this site is already waiting in the wallet.";
+    }
+
     private static JSONArray links() throws Exception {
         JSONObject d = host.data(); JSONArray a = d.optJSONArray("wallet_links");
         if (a == null) { a = new JSONArray(); d.put("wallet_links", a); }
@@ -91,14 +133,28 @@ final class WalletLinkHub {
         if (a == null) { a = new JSONArray(); d.put("link_connected", a); }
         return a;
     }
+    /**
+     * A site is connected to ONE wallet address: the one the person approved ("origin address"). After switching to
+     * another wallet on this phone the site is not connected until the person approves again, so it never learns a
+     * second address, or asks for a transfer from a wallet it was never shown, without a new approval (11 Dec review).
+     * Entries saved before this (the origin alone) count as not connected.
+     */
     static synchronized boolean isConnected(String origin) throws Exception {
-        JSONArray a = connected(); for (int i = 0; i < a.length(); i++) if (origin.equals(a.optString(i))) return true; return false;
+        String want = origin + " " + host.address();
+        JSONArray a = connected(); for (int i = 0; i < a.length(); i++) if (want.equals(a.optString(i))) return true; return false;
     }
-    private static void setConnected(String origin, boolean on) throws Exception {
+    static synchronized void setConnected(String origin, boolean on) throws Exception {
         JSONArray a = connected(), next = new JSONArray();
-        for (int i = 0; i < a.length(); i++) if (!origin.equals(a.optString(i))) next.put(a.optString(i));
-        if (on) next.put(origin);
+        String entry = on ? origin + " " + host.address() : null; boolean otherAddress = false;
+        for (int i = 0; i < a.length(); i++) {
+            String e = a.optString(i);
+            if (e.equals(origin) || e.startsWith(origin + " ")) { if (on && !e.equals(entry)) otherAddress = true; continue; }
+            next.put(e);
+        }
+        if (on) next.put(entry);
         host.data().put("link_connected", next);
+        // A different wallet than before: transfer approvals for this site start switched off again.
+        if (otherAddress) { JSONArray t = host.data().optJSONArray("link_trades"), keep = new JSONArray(); for (int i = 0; t != null && i < t.length(); i++) if (!origin.equals(t.optString(i))) keep.put(t.optString(i)); host.data().put("link_trades", keep); }
     }
 
     /** Per-site switch for transfer approvals ("link_trades"); off until the person turns it on for that site. */
@@ -123,14 +179,15 @@ final class WalletLinkHub {
             JSONObject s = a.getJSONObject(i);
             list.put(new JSONObject().put("sid", s.getString("sid")).put("origin", s.getString("origin")).put("host", WalletLink.host(s.getString("origin")))
                 .put("code", s.optString("code")).put("linked_ms", s.optLong("linked_ms")).put("active_ms", s.optLong("active_ms"))
-                .put("verified", WalletLink.verifiedSite(s.getString("origin"))).put("reconnecting", Boolean.TRUE.equals(reconnecting.get(s.getString("sid"))))
+                .put("reconnecting", Boolean.TRUE.equals(reconnecting.get(s.getString("sid"))))
                 .put("connected", isConnected(s.getString("origin"))).put("trades", tradesAllowed(s.getString("origin"))));
         }
         v.put("links", list);
+        v.put("lock_seconds", lockSeconds());
         if (offer != null) {
             JSONArray warnings = new JSONArray(); for (String w : WalletLink.warnings(offer.origin)) warnings.put(w);
             v.put("offer", new JSONObject().put("sid", offer.link.sid).put("origin", offer.origin).put("host", WalletLink.host(offer.origin))
-                .put("code", offer.keys.code).put("warnings", warnings).put("verified", WalletLink.verifiedSite(offer.origin) && warnings.length() == 0));
+                .put("code", offer.keys.code).put("warnings", warnings));
         }
         if (ask != null) v.put("ask", ask);
         if (pendingRequest != null) v.put("request", pendingRequest);
@@ -145,7 +202,13 @@ final class WalletLinkHub {
         WalletLink.Link parsed = WalletLink.parse(text);
         if (parsed == null) throw new Exception("That isn't a Wallet Link code. Ask the site for a new one.");
         if (host.networkOff()) throw new Exception("Turn off Offline mode to link a website.");
-        synchronized (WalletLinkHub.class) { if (link(parsed.sid) != null) throw new Exception("This phone is already linked with that code."); }
+        // The site's "Open the app" (an approval waiting, or coming back) reuses the link it was paired with. Nothing new is
+        // trusted or sent: the app just comes forward and shows what that site is waiting on (9 Dec, website one-tap reply).
+        synchronized (WalletLinkHub.class) {
+            JSONObject existing = link(parsed.sid);
+            if (existing != null) { JSONObject v = view(); v.put("reopened", WalletLink.host(existing.getString("origin"))); return v; }
+        }
+        synchronized (WalletLinkHub.class) { if (links().length() >= MAX_LINKS) throw new Exception("This wallet is already linked with " + MAX_LINKS + " sites. Disconnect one in Settings first."); }
         JSONObject info;
         try { info = call("info?sid=" + parsed.sid, null); }
         catch (RelayFailure failure) { throw new Exception(failure.status == 404 ? "This code has expired. Ask the site for a new one." : "Wallet Link is not answering. Check the connection and try again."); }
@@ -165,12 +228,19 @@ final class WalletLinkHub {
     /** The person pressed Link: only now does anything leave the phone (the hello, sealed). */
     static JSONObject accept(String sid, boolean allowTrades) throws Exception {
         Offer o;
-        synchronized (WalletLinkHub.class) { o = offer; if (o == null || !o.link.sid.equals(sid)) throw new Exception("This link is no longer waiting. Scan the site's code again."); offer = null; }
+        synchronized (WalletLinkHub.class) {
+            o = offer; if (o == null || !o.link.sid.equals(sid)) throw new Exception("This link is no longer waiting. Scan the site's code again.");
+            if (links().length() >= MAX_LINKS) throw new Exception("This wallet is already linked with " + MAX_LINKS + " sites. Disconnect one in Settings first.");
+            offer = null;
+        }
         JSONObject session = WalletLink.session(o.link, o.origin, o.keys, System.currentTimeMillis(), o.ret);
         String hello = WalletLink.sealFor(session, new JSONObject().put("type", "hello").put("app", "android").put("name", "").put("v", 1));
         try { call("send", new JSONObject().put("sid", sid).put("to", "site").put("box", hello).put("walletPub", WalletLink.b64u(WalletLink.x963((java.security.interfaces.ECPublicKey) o.me.getPublic())))); }
         catch (RelayFailure failure) { throw new Exception(failure.status == 409 ? "Another wallet already answered this code." : "Couldn't link. Ask the site for a new code."); }
-        synchronized (WalletLinkHub.class) { links().put(session); lastLinked = sid; host.save(); }
+        // Rule 3 (11 Dec): one link per site name. A new link ends the earlier ones (each told "bye") and starts with no
+        // address access and only the transfer setting chosen just now.
+        endLinksFor(o.origin);
+        synchronized (WalletLinkHub.class) { setConnected(o.origin, false); links().put(session); lastLinked = sid; host.save(); }
         setTrades(o.origin, allowTrades && WalletLink.warnings(o.origin).isEmpty());
         start(sid);
         host.changed();
@@ -195,6 +265,7 @@ final class WalletLinkHub {
                 for (int i = 0; i < a.length(); i++) if (!sid.equals(a.getJSONObject(i).optString("sid"))) next.put(a.getJSONObject(i));
                 host.data().put("wallet_links", next);
                 boolean other = false; for (int i = 0; i < next.length(); i++) if (origin.equals(next.getJSONObject(i).optString("origin"))) other = true;
+                if (!other) refusals.clear(origin);
                 if (!other) { setConnected(origin, false); JSONArray t = host.data().optJSONArray("link_trades"), keep = new JSONArray(); for (int i = 0; t != null && i < t.length(); i++) if (!origin.equals(t.optString(i))) keep.put(t.optString(i)); host.data().put("link_trades", keep); }
                 if (pendingRequest != null && origin.equals(pendingRequest.optString("origin")) && requestAnswer != null) requestAnswer.complete(null);
                 Thread t = listeners.remove(sid); if (t != null) t.interrupt();
@@ -204,14 +275,15 @@ final class WalletLinkHub {
                 host.save();
             } catch (Exception ignored) { }
         }
-        if (bye != null) { final String box = bye; new Thread(() -> { try { call("send", new JSONObject().put("sid", sid).put("to", "site").put("box", box)); } catch (Exception ignored) { } }, "wallet-link-bye").start(); }
+        if (bye != null) { final String box = bye; new Thread(() -> sendReply(sid, box), "wallet-link-bye").start(); } // bye is retried like replies (15 Dec)
         if (host != null) host.changed();
     }
 
     /** Erasing the wallet key forgets every link (nothing is sent: the keys are gone). */
     static synchronized void forgetAll(JSONObject target) {
         for (Thread t : listeners.values()) t.interrupt();
-        listeners.clear(); reconnecting.clear(); offer = null; lastLinked = null;
+        listeners.clear(); reconnecting.clear(); offer = null; lastLinked = null; notice = null;
+        refusals.clearAll();
         if (askAnswer != null) askAnswer.complete(false);
         ask = null;
         if (requestAnswer != null) requestAnswer.complete(null);
@@ -222,16 +294,89 @@ final class WalletLinkHub {
     /** After unlock: drop links idle for 24 h, and listen on the rest. */
     static void resumeAll() {
         if (host == null || !host.ready()) return;
-        java.util.List<String> sids = new java.util.ArrayList<>();
+        for (String sid : afterUnlock(System.currentTimeMillis())) start(sid);
+    }
+
+    // ---- 14 Dec (owner, as iOS 98/295): "Disconnect sites when locked", and the site is told paused / resumed / bye ----
+    /** Right away, after 2 minutes, after 15 minutes (default), after 1 hour, never (-1). Never still ends after 24 h unused. */
+    static final long[] LOCK_CHOICES = {0, 120, 900, 3600, -1};
+    static final long LOCK_DEFAULT = 900;
+    static synchronized long lockSeconds() {
+        long v = host == null || host.data() == null ? LOCK_DEFAULT : host.data().optLong("link_lock_seconds", LOCK_DEFAULT);
+        for (long c : LOCK_CHOICES) if (c == v) return v;
+        return LOCK_DEFAULT;
+    }
+    static synchronized void setLockSeconds(long seconds) throws Exception {
+        boolean known = false; for (long c : LOCK_CHOICES) if (c == seconds) known = true;
+        if (!known) throw new Exception("Choose one of the listed times.");
+        host.data().put("link_lock_seconds", seconds); host.save();
+    }
+    /** What the site is told when the wallet locks: {"type":"paused","ends_after":seconds}, without ends_after for Never. */
+    static JSONObject pausedMessage(long seconds) throws Exception {
+        JSONObject m = new JSONObject().put("type", "paused");
+        if (seconds > 0) m.put("ends_after", seconds);
+        return m;
+    }
+    /** After unlock: true when the links have outlived the setting and end (each told "bye"). */
+    static boolean endsAfterLock(long lockedAtMs, long nowMs, long seconds) {
+        if (seconds < 0) return false;                 // Never (the 24 h idle rule still applies)
+        if (seconds == 0) return true;                 // Right away (already ended at lock)
+        return nowMs - lockedAtMs > seconds * 1000L || nowMs < lockedAtMs;
+    }
+    /**
+     * Unlock bookkeeping, once per lock: links idle for 24 h end; after a lock longer than the setting every link ends
+     * (told "bye"); otherwise each link is told "resumed". Returns the links to listen on.
+     */
+    static java.util.List<String> afterUnlock(long now) {
+        java.util.List<String> keep = new java.util.ArrayList<>(), end = new java.util.ArrayList<>(), resumed = new java.util.ArrayList<>();
         synchronized (WalletLinkHub.class) {
             try {
-                JSONArray a = links(); long now = System.currentTimeMillis();
-                for (int i = 0; i < a.length(); i++) { JSONObject s = a.getJSONObject(i); if (WalletLink.idle(s, now)) sids.add("-" + s.getString("sid")); else sids.add(s.getString("sid")); }
-            } catch (Exception ignored) { return; }
+                JSONObject d = host.data();
+                long lockedAt = d.optLong("link_locked_ms", 0);
+                boolean wasLocked = lockedAt > 0, endAll = wasLocked && endsAfterLock(lockedAt, now, lockSeconds());
+                if (wasLocked) { d.remove("link_locked_ms"); host.save(); }
+                JSONArray a = links();
+                for (int i = 0; i < a.length(); i++) {
+                    JSONObject s = a.getJSONObject(i); String sid = s.getString("sid");
+                    if (endAll || WalletLink.idle(s, now)) { end.add(sid); continue; }
+                    keep.add(sid);
+                    if (wasLocked) try { resumed.add(sid + " " + WalletLink.sealFor(s, new JSONObject().put("type", "resumed"))); } catch (Exception ignored) { }
+                }
+                if (!resumed.isEmpty()) host.save();
+            } catch (Exception ignored) { return keep; }
         }
-        for (String sid : sids) if (sid.startsWith("-")) disconnect(sid.substring(1), true); else start(sid);
+        for (String sid : end) disconnect(sid, true);
+        if (!resumed.isEmpty()) tell(resumed);
+        return keep;
     }
-    /** Locking: nothing answers while locked (the keys stay, so the site reconnects after unlock without a new code). */
+    /** Sends each "sid box" pair to its site, in the background (retried like replies). */
+    private static void tell(java.util.List<String> boxes) {
+        Thread t = new Thread(() -> { for (String pair : boxes) { int cut = pair.indexOf(' '); sendReply(pair.substring(0, cut), pair.substring(cut + 1)); } }, "wallet-link-notice");
+        t.setDaemon(true); t.start();
+    }
+    /**
+     * The app came to the front (iOS 287 A3b, 13 Dec): every link stops its old relay wait, which may be stuck after a
+     * network change or sleeping in its retry pause, and asks the relay at once, so a waiting request shows without
+     * delay. Never while a site's address question or transfer request is on screen: that wait is answering it.
+     */
+    static boolean wakeAllowed() {
+        Host h = host; if (h == null || !h.ready()) return false;
+        synchronized (WalletLinkHub.class) { return pendingRequest == null && ask == null; }
+    }
+    static void wake() {
+        if (host == null || !host.ready()) return;
+        synchronized (WalletLinkHub.class) {
+            if (pendingRequest != null || ask != null) return;
+            for (Thread t : listeners.values()) t.interrupt();
+            listeners.clear(); // a replaced wait never handles what it receives (see listen)
+        }
+        resumeAll();
+    }
+    /**
+     * Locking: nothing answers while locked. The keys stay, so the site reconnects after unlock without a new code, unless
+     * "Disconnect sites when locked" ends the links: right away (each told "bye" now), or after unlock once the lock has
+     * lasted longer than the setting. Each site is told "paused" (14 Dec), once per lock.
+     */
     static synchronized void pauseAll() {
         for (Thread t : listeners.values()) t.interrupt();
         listeners.clear();
@@ -239,6 +384,26 @@ final class WalletLinkHub {
         if (requestAnswer != null) requestAnswer.complete(null);
         if (askAnswer != null) askAnswer.complete(false);
         ask = null;
+        try {
+            JSONObject d = host == null ? null : host.data();
+            if (d == null || d.optLong("link_locked_ms", 0) > 0) return; // not loaded, or this lock was already told
+            JSONArray a = links(); if (a.length() == 0) return;
+            long seconds = lockSeconds();
+            if (seconds == 0) {
+                java.util.List<String> sids = new java.util.ArrayList<>();
+                for (int i = 0; i < a.length(); i++) sids.add(a.getJSONObject(i).getString("sid"));
+                for (String sid : sids) disconnect(sid, true);
+                return;
+            }
+            d.put("link_locked_ms", System.currentTimeMillis());
+            java.util.List<String> paused = new java.util.ArrayList<>();
+            for (int i = 0; i < a.length(); i++) {
+                JSONObject s = a.getJSONObject(i);
+                try { paused.add(s.getString("sid") + " " + WalletLink.sealFor(s, pausedMessage(seconds))); } catch (Exception ignored) { }
+            }
+            host.save();
+            if (!paused.isEmpty()) tell(paused);
+        } catch (Exception ignored) { }
     }
 
     private static synchronized void start(String sid) {
@@ -279,6 +444,7 @@ final class WalletLinkHub {
                 JSONObject request;
                 synchronized (WalletLinkHub.class) {
                     try {
+                        if (listeners.get(sid) != Thread.currentThread()) return; // replaced by wake(): the new wait gets this message
                         JSONObject live = link(sid); if (live == null) return;
                         if (n > live.optLong("after")) live.put("after", n);
                         request = box == null ? null : WalletLink.openFor(live, box);
@@ -300,11 +466,32 @@ final class WalletLinkHub {
                     reply.put("id", id);
                     String sealed;
                     synchronized (WalletLinkHub.class) { JSONObject live = link(sid); if (live == null) return; sealed = WalletLink.sealFor(live, reply); host.save(); }
-                    call("send", new JSONObject().put("sid", sid).put("to", "site").put("box", sealed));
+                    sendReply(sid, sealed);
                 } catch (Exception ignored) { }
                 if ("p1w_disconnect".equals(method)) { disconnect(sid, false); return; }
             }
         }
+    }
+    /**
+     * 13 Dec (iOS 91/289): a reply must reach the site even when the person goes straight back to the browser after
+     * Approve or Reject. The same sealed reply is tried up to 4 times (0.5, 1, 2 s apart), and leaving the app or
+     * locking it (which interrupts this thread) does not cut the send short. Replies stay in order: each link has one
+     * thread, and it sends one reply before reading the next request.
+     */
+    static int replyTries = 4; static long replyPauseMs = 500;
+    interface Sender { void send(JSONObject body) throws Exception; }
+    static Sender sender = body -> call("send", body);
+    static void sendReply(String sid, String sealed) {
+        boolean interrupted = Thread.interrupted();
+        try {
+            for (int i = 0; i < replyTries; i++) {
+                try { sender.send(new JSONObject().put("sid", sid).put("to", "site").put("box", sealed)); return; }
+                catch (Exception failed) {
+                    if (Thread.interrupted()) interrupted = true;
+                    if (i + 1 < replyTries) try { Thread.sleep(replyPauseMs << i); } catch (InterruptedException again) { interrupted = true; }
+                }
+            }
+        } finally { if (interrupted) Thread.currentThread().interrupt(); }
     }
     private static int backoff(String sid, int fails) {
         fails++;
@@ -329,9 +516,9 @@ final class WalletLinkHub {
                 if (isConnected(origin)) return new JSONObject().put("result", new JSONArray().put(host.address()));
                 java.util.concurrent.CompletableFuture<Boolean> answer = new java.util.concurrent.CompletableFuture<>();
                 synchronized (WalletLinkHub.class) {
-                    if (ask != null) return error(-32002, "A request from this site is already waiting in the wallet.");
-                    ask = new JSONObject().put("id", Long.toString(System.nanoTime())).put("origin", origin).put("host", WalletLink.host(origin))
-                        .put("verified", WalletLink.verifiedSite(origin) && WalletLink.warnings(origin).isEmpty());
+                    if (ask != null) return error(-32002, waiting(ask, origin));
+                    if (pendingRequest != null) return error(-32002, waiting(pendingRequest, origin));
+                    ask = new JSONObject().put("id", Long.toString(System.nanoTime())).put("origin", origin).put("host", WalletLink.host(origin));
                     askAnswer = answer;
                 }
                 host.changed();
@@ -356,6 +543,17 @@ final class WalletLinkHub {
             case "p1w_nativeRequest": {
                 // Token and NFT transfers only, through the wallet's own review and a fresh approval (handoff 1208 DEX setup).
                 if (!isConnected(origin)) return error(4100, "Connect this site to the wallet first (p1w_requestAccounts).");
+                Object firstEarly = params instanceof JSONArray && ((JSONArray) params).length() > 0 ? ((JSONArray) params).opt(0) : null;
+                // ONE staking (13 Dec): a lock is not a trade, so the trade switch doesn't decide it. This wallet's SDK has no
+                // lock plan it can review, and it never signs a plan it can't check.
+                Object lockRaw = firstEarly instanceof JSONObject ? ((JSONObject) firstEarly).opt("request") : null;
+                if ("lock_token".equals(SiteRequests.action(lockRaw))) {
+                    if (!AssetSend.stakingApprovals) return error(4200, "This wallet does not offer staking yet. Nothing was signed.");
+                    JSONObject lock = SiteRequests.cleanLock(lockRaw);
+                    if (lock == null) return error(-32602, "This request is not one the wallet can check, so it cannot be approved.");
+                    if (!host.data().has("seed_hex")) return error(4100, "This wallet can't sign. Import a signing wallet first.");
+                    return waitForApproval(origin, lock);
+                }
                 if (!tradesAllowed(origin)) return error(4200, "Approving trades from this site is switched off in this wallet (Settings → Privacy and network → Website sessions).");
                 Object first = params instanceof JSONArray && ((JSONArray) params).length() > 0 ? ((JSONArray) params).opt(0) : null;
                 Object raw = first instanceof JSONObject ? ((JSONObject) first).opt("request") : null;
@@ -364,31 +562,58 @@ final class WalletLinkHub {
                 if (clean == null) return error(-32602, "This request is not one the wallet can check, so it cannot be approved.");
                 if (!host.data().has("seed_hex")) return error(4100, "This wallet can't sign. Import a signing wallet first.");
                 if (clean.getString("recipient").equals(host.address())) return error(-32602, "That is this wallet's own address.");
-                java.util.concurrent.CompletableFuture<String> answer = new java.util.concurrent.CompletableFuture<>();
-                synchronized (WalletLinkHub.class) {
-                    if (pendingRequest != null || ask != null) return error(-32002, "A request from this site is already waiting in the wallet.");
-                    pendingRequest = new JSONObject().put("id", Long.toString(System.nanoTime())).put("origin", origin).put("host", WalletLink.host(origin))
-                        .put("verified", WalletLink.verifiedSite(origin) && WalletLink.warnings(origin).isEmpty()).put("request", clean);
-                    requestAnswer = answer;
-                }
-                host.changed();
-                String txid;
-                try { txid = answer.get(5, TimeUnit.MINUTES); } catch (Exception timedOut) { txid = null; }
-                synchronized (WalletLinkHub.class) { if (requestAnswer == answer) { pendingRequest = null; requestAnswer = null; } }
-                host.changed();
-                return txid != null && txid.matches("[0-9a-f]{64}") ? new JSONObject().put("result", new JSONObject().put("txid", txid)) : error(4001, "You rejected the request.");
+                return waitForApproval(origin, clean);
             }
             default: return error(4200, "This wallet does not support that method."); // no raw message or transaction signing
         }
     }
 
     /** The wallet's own transfer review finished: the signed transfer's id, or null when the person didn't approve. */
-    static synchronized void finishRequest(String id, String txid) {
-        if (pendingRequest != null && pendingRequest.optString("id").equals(id) && requestAnswer != null) requestAnswer.complete(txid != null && txid.matches("[0-9a-f]{64}") ? txid : null);
+    static void finishRequest(String id, String txid) {
+        String origin; boolean end;
+        synchronized (WalletLinkHub.class) {
+            if (pendingRequest == null || !pendingRequest.optString("id").equals(id) || requestAnswer == null || requestAnswer.isDone()) return;
+            boolean sent = txid != null && txid.matches("[0-9a-f]{64}");
+            origin = pendingRequest.optString("origin");
+            end = !sent && refusals.refused(origin, System.currentTimeMillis());
+            requestAnswer.complete(sent ? txid : null);
+        }
+        if (end) endAfterRejections(origin);
+    }
+
+    /** The transfer a site is waiting on goes to this address (the review sends it to the stricter approval). */
+    /** Shows one site request on the wallet's own review and waits up to 5 minutes for the person's answer. */
+    private static JSONObject waitForApproval(String origin, JSONObject clean) throws Exception {
+        java.util.concurrent.CompletableFuture<String> answer = new java.util.concurrent.CompletableFuture<>();
+        synchronized (WalletLinkHub.class) {
+            if (pendingRequest != null) return error(-32002, waiting(pendingRequest, origin));
+            if (ask != null) return error(-32002, waiting(ask, origin));
+            pendingRequest = new JSONObject().put("id", Long.toString(System.nanoTime())).put("origin", origin).put("host", WalletLink.host(origin)).put("request", clean);
+            requestAnswer = answer;
+        }
+        host.changed();
+        String txid;
+        try { txid = answer.get(5, TimeUnit.MINUTES); } catch (Exception timedOut) { txid = null; }
+        synchronized (WalletLinkHub.class) { if (requestAnswer == answer) { pendingRequest = null; requestAnswer = null; } }
+        host.changed();
+        return txid != null && txid.matches("[0-9a-f]{64}") ? new JSONObject().put("result", new JSONObject().put("txid", txid)) : error(4001, "You rejected the request.");
+    }
+
+    static synchronized boolean requestFor(String recipient) {
+        if (pendingRequest == null || recipient == null || recipient.isEmpty()) return false;
+        JSONObject r = pendingRequest.optJSONObject("request");
+        return r != null && recipient.equals(r.optString("recipient"));
     }
 
     /** The person answered "Connect <site>?" on the phone. */
-    static synchronized void answerAsk(String id, boolean approve) {
-        if (ask != null && ask.optString("id").equals(id) && askAnswer != null) askAnswer.complete(approve);
+    static void answerAsk(String id, boolean approve) {
+        String origin; boolean end;
+        synchronized (WalletLinkHub.class) {
+            if (ask == null || !ask.optString("id").equals(id) || askAnswer == null || askAnswer.isDone()) return;
+            origin = ask.optString("origin");
+            end = !approve && refusals.refused(origin, System.currentTimeMillis());
+            askAnswer.complete(approve);
+        }
+        if (end) endAfterRejections(origin);
     }
 }

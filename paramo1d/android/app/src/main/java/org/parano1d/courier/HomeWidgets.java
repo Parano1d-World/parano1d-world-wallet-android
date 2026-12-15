@@ -108,6 +108,7 @@ final class HomeWidgets {
     }
 
     static void refreshBalance(Context context) {
+        I18n.init(context);
         AppWidgetManager manager = AppWidgetManager.getInstance(context);
         int[] ids = manager.getAppWidgetIds(new ComponentName(context, Balance.class));
         if (ids.length == 0) return;
@@ -116,19 +117,20 @@ final class HomeWidgets {
         boolean hidden = WatchPolicy.hideBalances(context);
         RemoteViews views = new RemoteViews(context.getPackageName(), R.layout.widget_balance);
         views.setInt(R.id.widget_root, "setBackgroundResource", c[0]);
-        views.setTextViewText(R.id.widget_label, p.getBoolean("watch", false) ? "WATCH-ONLY NOID" : "VERIFIED NOID");
+        views.setTextViewText(R.id.widget_label, I18n.t(p.getBoolean("watch", false) ? "WATCH-ONLY NOID" : "VERIFIED NOID"));
         views.setTextColor(R.id.widget_label, c[2]);
-        views.setTextViewText(R.id.widget_amount, balance.isEmpty() ? "—" : hidden ? "••••••" : balance);
+        views.setTextViewText(R.id.widget_amount, I18n.t(balance.isEmpty() ? "—" : hidden ? "••••••" : balance));
         views.setTextColor(R.id.widget_amount, c[1]);
         String when = ago(checked);
         String line = balance.isEmpty() ? "Open Parano1d to verify" : height > 0 ? (when == null ? "Saved · block " + String.format(java.util.Locale.US, "%,d", height) : "Verified " + when + " · block " + String.format(java.util.Locale.US, "%,d", height)) : "Saved";
-        views.setTextViewText(R.id.widget_line, line);
+        views.setTextViewText(R.id.widget_line, I18n.t(line));
         views.setTextColor(R.id.widget_line, c[3]);
         views.setOnClickPendingIntent(R.id.widget_root, open(context, false));
         manager.updateAppWidget(ids, views);
     }
 
     static void refreshMining(Context context) {
+        I18n.init(context);
         AppWidgetManager manager = AppWidgetManager.getInstance(context);
         int[] ids = manager.getAppWidgetIds(new ComponentName(context, MiningComputers.class));
         if (ids.length == 0) return;
@@ -144,10 +146,10 @@ final class HomeWidgets {
             if (rig == null) { views.setViewVisibility(names[i], android.view.View.GONE); views.setViewVisibility(states[i], android.view.View.GONE); continue; }
             String line = lines.optString(rig.optString("id"), "Open Parano1d to check");
             views.setViewVisibility(names[i], android.view.View.VISIBLE); views.setViewVisibility(states[i], android.view.View.VISIBLE);
-            views.setTextViewText(names[i], rig.optString("label", "Mining computer")); views.setTextColor(names[i], c[1]);
-            views.setTextViewText(states[i], line); views.setTextColor(states[i], line.startsWith("Mining") ? c[3] : c[2]);
+            views.setTextViewText(names[i], rig.optString("label", I18n.t("Mining computer"))); views.setTextColor(names[i], c[1]);
+            views.setTextViewText(states[i], I18n.t(line)); views.setTextColor(states[i], line.startsWith("Mining") ? c[3] : c[2]);
         }
-        views.setTextViewText(R.id.widget_line, rigs.length() == 0 ? "No computers paired" : rigs.length() > 3 ? "+" + (rigs.length() - 3) + " more in Parano1d" : "");
+        views.setTextViewText(R.id.widget_line, I18n.t(rigs.length() == 0 ? "No computers paired" : rigs.length() > 3 ? "+" + (rigs.length() - 3) + " more in Parano1d" : ""));
         views.setTextColor(R.id.widget_line, c[2]);
         views.setOnClickPendingIntent(R.id.widget_root, open(context, true));
         manager.updateAppWidget(ids, views);

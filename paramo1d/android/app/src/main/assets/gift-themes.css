@@ -33,6 +33,11 @@
 .gc-face .gc-amount{display:flex;align-items:baseline;gap:6px;min-width:0}
 .gc-face .gc-amount strong{font:900 clamp(20px,10cqw,40px)/1.05 var(--sans);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .gc-face .gc-amount-text strong{font-size:clamp(15px,6cqw,24px)}
+/* 13 Dec: the card shows the held amount, which can be long (1,234,567.891234); it shrinks rather than cut off. */
+.gc-face .gc-amount-long{flex-wrap:wrap;column-gap:5px}
+.gc-face .gc-amount-long strong{font-size:clamp(15px,7cqw,30px);overflow:visible;text-overflow:clip}
+.gc-face .gc-amount-xlong{flex-wrap:wrap;column-gap:4px}
+.gc-face .gc-amount-xlong strong{font-size:clamp(13px,5.4cqw,24px);overflow:visible;text-overflow:clip}
 .gc-face .gc-amount span{font-weight:700;letter-spacing:.1em;opacity:.85;font-size:clamp(11px,4cqw,16px)}
 .gc-face .gc-lines{display:flex;flex-direction:column;gap:1px;margin-top:2px}
 .gc-face .gc-to{font-weight:700;font-size:clamp(10px,3.5cqw,14px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}

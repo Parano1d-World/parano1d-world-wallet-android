@@ -28,7 +28,7 @@ import java.util.concurrent.TimeUnit;
  * BLAKE3 content hashes match the hashes recorded on-chain, like iOS AssetMedia.
  */
 final class AssetIndex {
-    static final Set<String> OPS = new HashSet<>(Arrays.asList("assets", "asset_media", "asset_image", "asset_save", "asset_wallpaper", "asset_share", "usd_quote", "contact_holdings"));
+    static final Set<String> OPS = new HashSet<>(Arrays.asList("assets", "asset_media", "asset_image", "asset_save", "asset_profile_picture", "asset_wallpaper", "asset_share", "usd_quote", "contact_holdings"));
     private static final String MEDIA = "https://tradedata.parano1d.org/";
     private static final int MAX_MANIFEST = 8192, MAX_IMAGE = 4 * 1024 * 1024;
     private static final okhttp3.OkHttpClient client = new okhttp3.OkHttpClient.Builder()
@@ -55,6 +55,7 @@ final class AssetIndex {
             case "asset_image": return new JSONObject().put("data_url", "data:image/png;base64," + Base64.encodeToString(fullImage(context, request.getString("hash"), protectedRoute), Base64.NO_WRAP));
             case "asset_save": return save(context, request.getString("hash"), request.optString("name", "NFT"), protectedRoute);
             case "asset_wallpaper": return wallpaper(context, request.getString("hash"), protectedRoute);
+            case "asset_profile_picture": return profilePicture(context, request.getString("hash"), request.optString("name", "NFT"), protectedRoute);
             case "asset_share": return share(context, request.getString("hash"), request.optString("name", "NFT"), protectedRoute);
             case "usd_quote": {
                 // The source is kept internally only: the app never shows where the price came from.
@@ -194,6 +195,28 @@ final class AssetIndex {
         if (uri == null) throw new Exception("Photos is unavailable.");
         try (OutputStream out = context.getContentResolver().openOutputStream(uri)) { out.write(png); }
         return new JSONObject().put("saved", true);
+    }
+
+    /** 14 Dec (as iOS 100): a 400 × 400 PNG of the largest centred square of the hash-checked art, saved to Photos. */
+    private static JSONObject profilePicture(Context context, String hash, String name, boolean protectedRoute) throws Exception {
+        if (Build.VERSION.SDK_INT < 29) throw new Exception("Saving to Photos needs Android 10 or later.");
+        byte[] png = fullImage(context, hash, protectedRoute);
+        Bitmap art = BitmapFactory.decodeByteArray(png, 0, png.length);
+        if (art == null) throw new Exception("Image decoding failed.");
+        int[] square = ProfilePicture.centreSquare(art.getWidth(), art.getHeight());
+        Bitmap cropped = Bitmap.createBitmap(art, square[0], square[1], square[2], square[2]);
+        Bitmap out = sharpScaled(cropped, ProfilePicture.SIZE, ProfilePicture.SIZE, ProfilePicture.SIZE / (float) square[2]);
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        out.compress(Bitmap.CompressFormat.PNG, 100, bytes);
+        if (out != cropped) out.recycle(); if (cropped != art) cropped.recycle(); art.recycle();
+        ContentValues values = new ContentValues();
+        values.put(MediaStore.Images.Media.DISPLAY_NAME, ProfilePicture.fileName(name));
+        values.put(MediaStore.Images.Media.MIME_TYPE, "image/png");
+        values.put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Parano1d");
+        Uri uri = context.getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
+        if (uri == null) throw new Exception("Photos is unavailable.");
+        try (OutputStream stream = context.getContentResolver().openOutputStream(uri)) { stream.write(bytes.toByteArray()); }
+        return new JSONObject().put("saved", true).put("size", ProfilePicture.SIZE);
     }
 
     private static JSONObject wallpaper(Context context, String hash, boolean protectedRoute) throws Exception {

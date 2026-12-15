@@ -48,7 +48,8 @@ const WalletSetup = (() => {
         element('div', { class: 'setup-actions' },
           element('button', { class: 'primary-button setup-primary', text: 'Create a new wallet', onclick: () => go('create') }),
           element('button', { class: 'setup-secondary', text: 'Import an existing wallet', onclick: () => go('import') }),
-          element('button', { class: 'text-button setup-watch', text: 'Watch an address', onclick: () => go('watch') })),
+          element('button', { class: 'text-button setup-watch', text: 'Watch an address', onclick: () => go('watch') }),
+          element('button', { class: 'text-button setup-watch', id: 'setup-move', text: 'Move from my other device', onclick: () => window.DeviceMoveUI?.open('welcome') })),
         element('small', { class: 'setup-footer', text: 'Never share your master key. We cannot restore it for you.' }))
     ];
   }

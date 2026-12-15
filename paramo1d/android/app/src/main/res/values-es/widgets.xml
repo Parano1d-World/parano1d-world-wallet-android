@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_balance_label">Saldo de NOID</string>
+    <string name="widget_balance_description">Tu último saldo de NOID verificado. Se oculta cuando Ocultar saldos está activado.</string>
+    <string name="widget_mining_label">Ordenadores de minería</string>
+    <string name="widget_mining_description">Minando, Inactivo o Sin conexión para tus ordenadores emparejados. Este teléfono nunca mina.</string>
+</resources>

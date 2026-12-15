@@ -108,7 +108,7 @@ const ColdWalletUI = (() => {
     element('span', { class: 'row-text' }, element('strong', { text: title }), detail ? element('small', { text: detail }) : ''));
   function setupSteps() {
     const c = cold();
-    const bt = c.bluetooth === 'off' ? 'Off' : c.bluetooth === 'on' ? 'On. Turn it off in Quick Settings.' : 'Can’t tell. Turn it off in Quick Settings.';
+    const bt = c.bluetooth === 'off' ? 'Off' : c.bluetooth === 'off_app' ? 'Off for this app: Bluetooth access isn’t allowed, so it can’t use Bluetooth.' : c.bluetooth === 'on' ? 'On. Turn it off in Quick Settings.' : 'Can’t tell. Turn it off in Quick Settings.';
     return [
       { title: 'Recommended setup', lead: 'On Android, use a spare phone kept only for this. It needs the internet once, to install this app; the key is made later, after the phone is offline.',
         checks: [check(true, 'Reset the phone and update Android', 'Settings, System, Reset options. Install the latest update while still online.'),
@@ -119,7 +119,7 @@ const ColdWalletUI = (() => {
         action: element('label', { class: 'check-option', id: 'cold-understood-row' }, (() => { const box = element('input', { type: 'checkbox', id: 'cold-understood' }); box.checked = understood; box.addEventListener('change', () => { understood = box.checked; box.blur(); draw(); }); return box; })(),
           element('span', { text: c.used_online ? 'I understand, and I accept the risk of using a phone that has been online.' : 'I understand. A phone’s radios are switched off, not removed: below a dedicated hardware wallet, but the strongest option for NOID.' })) },
       { title: 'Go fully offline', lead: 'Turn on Airplane mode, then turn off Wi-Fi and Bluetooth in Quick Settings.',
-        checks: [check(!c.network, 'Internet', c.network ? 'On. Turn on Airplane mode and turn off Wi-Fi.' : 'Off'), check(c.bluetooth === 'off', 'Bluetooth', bt)],
+        checks: [check(!c.network, 'Internet', c.network ? 'On. Turn on Airplane mode and turn off Wi-Fi.' : 'Off'), check(c.bluetooth === 'off' || c.bluetooth === 'off_app', 'Bluetooth', bt)],
         ready: !!c.offline },
       { title: 'Screen lock', lead: 'The key is kept behind this phone’s screen lock.',
         checks: [check(!!c.device_secure, 'Screen lock', c.device_secure ? 'Set' : 'Not set. Add a PIN, pattern or password in Android Settings, Security.')],
@@ -171,7 +171,7 @@ const ColdWalletUI = (() => {
     const c = cold(), offline = !!c.offline;
     const nodes = [
       element('p', { class: offline ? 'cold-ready' : 'cold-problem', id: 'cold-status', text: offline ? 'Offline. Ready to sign.' : 'Not offline. Signing is off.' }),
-      element('p', { class: 'card-note', text: `Internet: ${c.network ? 'On' : 'Off'} · Bluetooth: ${c.bluetooth === 'off' ? 'Off' : c.bluetooth === 'on' ? 'On' : 'Can’t tell'}` }),
+      element('p', { class: 'card-note', text: `Internet: ${c.network ? 'On' : 'Off'} · Bluetooth: ${c.bluetooth === 'off' ? 'Off' : c.bluetooth === 'off_app' ? 'Off for this app' : c.bluetooth === 'on' ? 'On' : 'Can’t tell'}` }),
       offline ? '' : element('p', { class: 'cold-problem', text: 'Turn on Airplane mode and turn off Wi-Fi and Bluetooth. This phone signs only while fully offline.' }),
       c.used_online ? element('p', { class: 'cold-problem', text: 'This phone has checked the chain online before. For a true cold wallet, reset the phone and create a new wallet while offline.' }) : ''];
     if (c.answer) {
@@ -196,7 +196,7 @@ const ColdWalletUI = (() => {
         element('p', { class: 'card-note', text: 'Scan this once with your everyday phone (More, Cold wallet, Watch a cold wallet).' })));
     }
     nodes.push(...message());
-    if ((c.signed || []).length) nodes.push(settingsSection('Signed on this phone', ...c.signed.map(s => element('p', {}, element('strong', { text: noid(s.amount) }), element('small', { text: ` ${short(s.to)} · ${new Date(s.date_ms).toLocaleString('en')}` }))),
+    if ((c.signed || []).length) nodes.push(settingsSection('Signed on this phone', ...c.signed.map(s => element('p', {}, element('strong', { text: noid(s.amount) }), element('small', { text: ` ${short(s.to)} · ${new Date(s.date_ms).toLocaleString((window.P1WI18N?.lang || 'en'))}` }))),
       element('p', { class: 'card-note', text: 'Signing isn’t sending. Your everyday phone shows whether a payment confirmed.' })));
     nodes.push(element('button', { class: 'text-button', id: 'cold-stop', text: 'Stop cold mode', onclick: e => act(e.currentTarget, 'cold_role', { role: '' }) }),
       element('p', { class: 'card-note', text: 'Stopping returns the full app; Offline mode stays on until you turn it off in Settings. Go offline first.' }),
@@ -265,7 +265,7 @@ const ColdWalletUI = (() => {
       element('p', { text: 'Signing is off. Turn on Airplane mode and turn off Wi-Fi and Bluetooth now. Signing works again as soon as this phone is offline.' }),
       element('p', { class: 'card-note', text: 'If this phone was online with the key on it, move your funds: make a new cold wallet on another phone while it is offline, then go offline here and, on your everyday phone, use Send everything to the new cold wallet.' }),
       element('p', { class: 'card-note', text: 'To leave cold mode, go offline first, then tap Stop at the bottom of the screen.' }),
-      element('p', { text: `Internet: ${c.network ? 'On' : 'Off'} · Bluetooth: ${c.bluetooth === 'off' ? 'Off' : c.bluetooth === 'on' ? 'On' : 'Can’t tell'}` })));
+      element('p', { text: `Internet: ${c.network ? 'On' : 'Off'} · Bluetooth: ${c.bluetooth === 'off' ? 'Off' : c.bluetooth === 'off_app' ? 'Off for this app' : c.bluetooth === 'on' ? 'On' : 'Can’t tell'}` })));
   }
   function draw() {
     home();

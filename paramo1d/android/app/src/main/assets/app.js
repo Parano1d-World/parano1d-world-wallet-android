@@ -27,7 +27,8 @@ function native(op, args = {}) {
       reject(new Error('This operation is taking longer than expected.'));
     // Operations that run the chain or ask for a fresh approval (fingerprint, phone screen lock or app code) get longer.
     }, ['sync', 'payment_preview', 'payment_send', 'receipt_verify', 'asset_send_approve', 'asset_send_prepare', 'app_code_set', 'app_code_erase', 'wallet_key_reveal',
-      'accounts_select', 'accounts_add', 'accounts_default', 'accounts_remove', 'accounts_remove_root', 'accounts_scan', 'wallet_import', 'wallet_create_finish', 'mining_pair', 'mining_command', 'gift_check'].includes(op) ? 300000 : 45000);
+      'accounts_select', 'accounts_add', 'accounts_default', 'accounts_remove', 'accounts_remove_root', 'accounts_scan', 'wallet_import', 'wallet_create_finish', 'mining_pair', 'mining_command', 'gift_check',
+      'move_confirm', 'move_import', 'move_file_save', 'move_file_unlock', 'move_frames'].includes(op) ? 300000 : 45000);
     pending.set(id, { resolve, reject, timeout });
     window.Paramo1d.request(id, JSON.stringify({ op, ...args }));
   });
@@ -263,6 +264,7 @@ function render() {
   $('mining-panel').hidden = tab !== 'mining';
   if (typeof MiningUI !== 'undefined') { if (tab === 'mining') MiningUI.render(); else MiningUI.hidden(); }
   if (typeof GiftCardsUI !== 'undefined') GiftCardsUI.render(tab === 'giftcards'); // internal edition only
+  if (typeof SocialUI !== 'undefined') SocialUI.render(tab === 'social'); // 13 Dec: Social, from the optional extra tab
   $('chat-panel').hidden = page || !chat;
   $('welcome-panel').hidden = page || !!chat;
   document.body.classList.toggle('chat-open', !!chat && !page);
@@ -376,9 +378,12 @@ function renderConversations() {
     if (item.contact && ChatSafety.isBlocked(item.contact.id)) item.description = 'Blocked on this device';
     const messages = chatMessages(item.key);
     const last = messages.at(-1);
+    const shown = last && !ChatSafety.isBlocked(item.contact?.id) ? preview(last.message) : item.description;
+    // Someone's own words are never translated (languages, Dec 2026).
+    const ownWords = !!last && shown !== item.description && last.message.type === 'text' && shown === ChatText.parse(last.message.text).text;
     const row = element('button', { class: `conversation-row${chat === item.key ? ' selected' : ''}`, onclick: () => openChat(item.key) },
       item.contact ? WarriorAvatar.node(item.contact.id, item.contact.name) : element('span', { class: 'avatar' }, icon('community')),
-      element('span', { class: 'row-text' }, element('strong', { text: item.title }), element('p', { text: last && !ChatSafety.isBlocked(item.contact?.id) ? preview(last.message) : item.description })),
+      element('span', { class: 'row-text' }, element('strong', { text: item.title }), element('p', ownWords ? { text: shown, translate: 'no' } : { text: shown })),
       last ? element('time', { text: time(last.created_ms) }) : null);
     row.dataset.chatKey = item.key;
     if (item.contact) list.append(element('div', { class: 'conversation-item', 'data-chat-key': item.key }, row,
@@ -546,7 +551,7 @@ function loadEstimate() {
 
 // ---- the design notes §1: transaction history ----
 // Newest first. The full page starts with 5; each "Show more" adds 20; it resets when the wallet changes.
-const historyView = { open: false, shown: 5, wallet: '' };
+const historyView = { open: false, shown: 5, wallet: '', filter: 'all' };
 function sortedReceipts() { return [...(state?.receipts || [])].map((r, i) => [r, i]).sort((a, b) => (Number(b[0].height) || 0) - (Number(a[0].height) || 0) || b[1] - a[1]).map(([r]) => r); }
 /** iOS 228/229: how a sent payment ended. Receipt found → "Finalized"; window closed and its coins spent → "Completed";
  *  window closed and its coins all still there → "Didn't go through"; otherwise it's still pending. */
@@ -580,7 +585,54 @@ function historyEntries() {
     const estimate = tip ? tip - Math.max(0, Math.floor((now - Number(p.created_ms || now)) / 30000)) : Number(p.created_ms || 0) / 30000;
     rows.push({ kind: 'send', p, o, key: Number(p.outcome_height) || estimate, pinned: o.tag === 'pending' });
   } catch { /* iOS 237: one unreadable row never empties the whole history */ }
+  // 14 Dec (as iOS 98/295): stakes signed on this phone get their own card, not a generic token row.
+  for (const k of state?.stakes || []) try {
+    if (!k?.txid) continue;
+    const estimate = Number(k.locked_height) || (tip ? tip - Math.max(0, Math.floor((now - Number(k.at_ms || now)) / 30000)) : 0);
+    rows.push({ kind: 'stake', k, key: estimate, pinned: false });
+  } catch { }
   return rows.sort((a, b) => (b.pinned - a.pinned) || (b.key - a.key));
+}
+const ONE_TOKEN = 'd39e112bd3b6fb5bc3d26e9a32676a888850d11de25c8390cd8b5a18e7de4eb8';
+/** A token's name by its token ID (not its metadata hash): ONE falls back to "ONE", others to their symbol or name. */
+function tokenName(assetId) {
+  const held = (assetView()?.tokens || []).find(t => t.asset_id === assetId);
+  const media = held ? mediaFor(held.metadata_hash) : null;
+  // 14 Dec (owner, iOS 101): ONE is called by its name, "No One".
+  if (assetId === ONE_TOKEN) return 'No One';
+  return media?.symbol || media?.name || `token ${String(assetId || '').slice(0, 6)}…`;
+}
+/** Where a stake is: locked at block N, unlocks at block M, and how far along (blocks are about 30 s apart). */
+function stakeProgress(k) {
+  const tip = Number(state?.chain?.height || 0), from = Number(k.locked_height || 0), to = Number(k.unlock_height || 0);
+  const left = Math.max(0, to - (tip || from)), span = Math.max(1, to - from);
+  const done = tip >= to, share = done ? 1 : Math.min(1, Math.max(0, ((tip || from) - from) / span));
+  const days = Math.round(left * 30 / 86400), when = new Date(Date.now() + left * 30000).toLocaleDateString((window.P1WI18N?.lang || 'en'), { day: 'numeric', month: 'short' });
+  const status = done ? 'Unlocked' : !tip || tip < from ? 'Confirming' : days === 1 ? `About 1 day left · unlocks about ${when}` : days > 1 ? `About ${days} days left · unlocks about ${when}` : `Unlocks about ${when}`;
+  return { share, status, done, from, to };
+}
+/** "Lock period: 7 days" from the number of blocks (about 30 s each). */
+function lockPeriod(blocks) { const days = Math.round(blocks * 30 / 86400); return days >= 1 ? (days === 1 ? 'Lock period: 1 day' : `Lock period: ${days} days`) : `Lock period: ${Math.max(1, Math.round(blocks * 30 / 3600))} h`; }
+function stakeBar(share) {
+  return element('div', { class: 'stake-bar', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(Math.round(share * 100)) }, element('i', { style: `width:${(share * 100).toFixed(1)}%` }));
+}
+function showStake(k) {
+  const name = tokenName(k.asset_id), p = stakeProgress(k);
+  modal('Stake', [
+    element('div', { class: 'review-row stake-amount', id: 'stake-amount' }, element('span', { text: 'Amount staked' }), element('strong', { text: hideBalances ? '••••' : `${micro(k.units)} ${name}` })),
+    element('div', { class: 'stake-card' },
+      element('div', { class: 'stake-head' }, element('span', { class: 'stake-icon', 'aria-hidden': 'true' }, icon('lock')), element('strong', { id: 'stake-what', text: hideBalances ? `Staked ${name}` : `Staked ${micro(k.units)} ${name}` })),
+      element('div', { class: 'stake-blocks' }, element('span', { text: `Locked at #${p.from.toLocaleString('en-US')}` }), element('span', { text: `Unlocks #${p.to.toLocaleString('en-US')}` })),
+      p.from && p.to > p.from ? element('p', { class: 'card-note', id: 'stake-period', text: lockPeriod(p.to - p.from) }) : '',
+      stakeBar(p.share), element('p', { class: 'card-note', id: 'stake-status', text: p.status })),
+    element('div', { class: 'review-row' }, element('span', { text: 'Stays at' }), element('strong', { text: 'Your wallet' })),
+    element('div', { class: 'review-row' }, element('span', { text: 'Early unlock' }), element('strong', { text: 'Not possible' })),
+    k.site ? element('div', { class: 'review-row' }, element('span', { text: 'Asked by' }), element('strong', { text: k.site })) : '',
+    k.fee ? element('div', { class: 'review-row' }, element('span', { text: 'Network fee' }), element('span', { text: `${k.fee} NOID` })) : '',
+    element('details', { class: 'advanced-settings', id: 'stake-technical' }, element('summary', { text: 'Technical details' }),
+      element('div', { class: 'review-row column' }, element('span', { text: 'Token ID' }), element('span', { class: 'code', text: k.asset_id })),
+      element('div', { class: 'review-row column' }, element('span', { text: 'Transaction' }), element('span', { class: 'code', text: k.txid })),
+      element('button', { class: 'text-button', text: 'View in explorer', onclick: () => run(null, () => native('explorer_tx', { txid: k.txid })) }))], 'HISTORY');
 }
 function sendRow(p, o) {
   return element('button', { class: `receipt-row send-row${o.tag ? ` tag-${o.tag}` : ''}`, 'data-txid': p.txid, onclick: () => p.txid && showPaymentStatus(p, o) },
@@ -588,16 +640,30 @@ function sendRow(p, o) {
     o.tag === 'pending' ? element('span', { class: 'history-tag pending', text: 'Pending' }) : o.tag === 'failed' ? element('span', { class: 'history-tag failed', text: 'Failed' }) : element('span', { text: '' }));
 }
 function showPaymentStatus(p, o) {
-  modal('Payment', [element('div', { class: 'review-row' }, element('span', { text: 'To' }), element('strong', { class: 'mono', text: short(p.to || '') })),
-    element('div', { class: 'review-row' }, element('span', { text: 'Amount' }), element('strong', { text: `${p.amount} NOID` })),
-    element('div', { class: 'review-row' }, element('span', { text: 'Fee' }), element('strong', { text: `${p.fee} NOID` })),
+  // 14 Dec (owner, iOS 101): the same tile look as stakes: "You sent" and the quantity, then amount, fee and total.
+  let total = ''; try { total = formatMicronoid(microNoid(p.amount) + microNoid(p.fee)); } catch { }
+  modal('Payment', [txTile('sent', p.amount),
+    element('div', { class: 'review-row' }, element('span', { text: 'To' }), element('strong', { class: 'mono', text: AddressBook.nameFor?.(p.to) || short(p.to || '') })),
+    element('div', { class: 'review-row' }, element('span', { text: 'Amount sent' }), element('strong', { text: hideBalances ? '••••' : `${p.amount} NOID` })),
+    p.fee ? element('div', { class: 'review-row' }, element('span', { text: 'Network fee' }), element('span', { text: `${p.fee} NOID` })) : '',
+    total && !hideBalances ? element('div', { class: 'review-row' }, element('span', { text: 'Total' }), element('strong', { id: 'payment-total', text: `${total} NOID` })) : '',
     element('p', { class: o.tag === 'failed' ? 'danger' : 'card-note', id: 'payment-status-text', text: o.text }),
+    element('details', { class: 'advanced-settings', id: 'payment-details' }, element('summary', { text: 'Details' }),
+      p.txid ? element('div', { class: 'detail', text: p.txid }) : '', explorerButton(p.txid)),
     element('p', { class: 'card-note', text: 'Checked in the background while the app is open: soon after it confirms, and when its window closes this phone checks its coins.' })], 'PAYMENT');
+}
+/** The coin with an up (sent) or down (received) arrow badge, "You sent" / "You received" and the quantity. */
+function txTile(direction, amount) {
+  const sent = direction === 'sent';
+  return element('div', { class: 'tx-tile', id: 'tx-tile' },
+    element('span', { class: `tx-coin ${sent ? 'out' : 'in'}`, 'aria-hidden': 'true' }, element('b', { text: 'N' }), element('i', {}, icon(sent ? 'outgoing' : 'receive'))),
+    element('span', {}, element('small', { text: sent ? 'You sent' : 'You received' }), element('strong', { text: hideBalances ? '••••' : amount ? `${amount} NOID` : '—' })));
 }
 /** iOS 237 #20: block times for history rows, read from this phone's verified headers; cached for the session. */
 const BlockTimes = (() => {
   const known = new Map(); let asking = false;
   return {
+    ms(height) { const t = known.get(Number(height)); return t ? (t > 1e12 ? t : t * 1000) : 0; },
     label(height) { const t = known.get(Number(height)); if (!t) return ''; const ms = t > 1e12 ? t : t * 1000; return new Date(ms).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }); },
     async fill(heights, then) {
       const want = [...new Set(heights.map(Number).filter(h => h > 0 && !known.has(h)))].slice(0, 200);
@@ -615,22 +681,85 @@ function receiptRow(r) {
   return element('button', { class: 'receipt-row', onclick: () => showReceipt(r) }, element('span', {}, element('strong', { text: r.amount ? `${r.amount} NOID` : 'Verified payment' }), element('small', { text: `${BlockTimes.label(r.height) ? `${BlockTimes.label(r.height)} · ` : ''}Block ${r.height} · ${short(r.txid)}` })), element('span', { text: ahead ? 'CHECK AGAIN ↗' : r.finalized ? 'FINALIZED ↗' : 'VERIFIED ↗' }));
 }
 function showHistory() {
-  historyView.open = true; historyView.shown = 5; historyView.wallet = state?.profile?.address || '';
-  modal('History', [element('p', { class: 'card-note', text: 'Payments from this phone and receipts it verified. Pending transfers stay at the top until they confirm.' }), element('div', { id: 'history-list', class: 'receipts' })], 'WALLET');
+  historyView.open = true; historyView.shown = 5; historyView.wallet = state?.profile?.address || ''; historyView.filter = 'all';
+  modal('History', [element('div', { id: 'history-filters', class: 'history-filters', role: 'group', 'aria-label': 'Show' }), element('div', { id: 'history-list', class: 'receipts' })], 'WALLET');
+  $('history-list').classList.add('compact-history');
   $('modal').addEventListener('close', () => { historyView.open = false; }, { once: true });
   renderHistory();
+}
+/** 14 Dec (as iOS 99): compact history. Filter chips; day groups; one line per row (icon, title, time) with the amount on
+ *  the right (green "+" in, "−" out); a pill only when pending or failed. Tapping opens the summary; IDs sit under Details. */
+const HISTORY_FILTERS = [['all', 'All'], ['sent', 'Sent'], ['received', 'Received'], ['swaps', 'Swaps'], ['stakes', 'Stakes']];
+function historyGroup(e) {
+  if (e.kind === 'stake') return 'stakes';
+  if (e.kind === 'send') return 'sent';
+  const mine = (state?.prepared_payments || []).some(p => p.txid === e.r.txid);
+  return mine || e.r.direction === 'sent' ? 'sent' : 'received';
+}
+function historyTime(e) {
+  if (e.kind === 'stake') return Number(e.k.at_ms) || 0;
+  if (e.kind === 'send') return Number(e.p.created_ms) || 0;
+  const known = BlockTimes.ms(e.r.height); if (known) return known;
+  const tip = Number(state?.chain?.height || 0), h = Number(e.r.height || 0);
+  return tip && h ? Date.now() - Math.max(0, tip - h) * 30000 : 0;
+}
+function historyDay(ms) {
+  if (!ms) return 'Earlier';
+  const d = new Date(ms), today = new Date(); today.setHours(0, 0, 0, 0);
+  const day = new Date(d); day.setHours(0, 0, 0, 0);
+  const diff = Math.round((today - day) / 86400000);
+  if (diff === 0) return 'Today';
+  if (diff === 1) return 'Yesterday';
+  return d.toLocaleDateString((window.P1WI18N?.lang || 'en'), { weekday: 'short', month: 'short', day: 'numeric', ...(d.getFullYear() !== today.getFullYear() ? { year: 'numeric' } : {}) });
+}
+function historyClock(ms) { return ms ? new Date(ms).toLocaleTimeString((window.P1WI18N?.lang || 'en'), { hour: 'numeric', minute: '2-digit' }) : ''; }
+function compactRow(e) {
+  const group = historyGroup(e), ms = historyTime(e);
+  let iconName = group === 'received' ? 'receive' : 'outgoing', title, amount = '', amountClass = '', pill = null, open, txid = '', bar = null;
+  if (e.kind === 'stake') {
+    const name = tokenName(e.k.asset_id), p = stakeProgress(e.k);
+    iconName = 'lock'; title = hideBalances ? `Staked ${name}` : `Staked ${micro(e.k.units)} ${name}`; bar = stakeBar(p.share); open = () => showStake(e.k); txid = e.k.txid;
+  } else if (e.kind === 'send') {
+    const o = e.o; txid = e.p.txid;
+    title = o.tag === 'pending' ? 'Sending' : o.tag === 'failed' ? 'Didn’t go through' : 'Sent';
+    amount = hideBalances ? '••••' : `−${e.p.amount} NOID`; open = () => e.p.txid && showPaymentStatus(e.p, o);
+    if (o.tag === 'pending') pill = element('span', { class: 'history-tag pending', text: 'Pending' });
+    if (o.tag === 'failed') pill = element('span', { class: 'history-tag failed', text: 'Failed' });
+  } else {
+    const r = e.r; txid = r.txid;
+    const amt = r.amount || (state.prepared_payments || []).find(p => p.txid === r.txid)?.amount;
+    title = group === 'received' ? 'Received' : 'Sent';
+    if (amt) { amount = hideBalances ? '••••' : group === 'received' ? `+${amt} NOID` : `−${amt} NOID`; amountClass = group === 'received' ? ' amount-in' : ''; }
+    open = () => showReceipt(r);
+  }
+  return element('button', { class: `receipt-row compact-row ${e.kind === 'send' ? 'send-row' : e.kind === 'stake' ? 'stake-row' : ''}${pill ? ` tag-${e.o.tag}` : ''}`, 'data-txid': txid, 'data-kind': group, onclick: open },
+    element('span', { class: `history-icon${e.kind === 'stake' ? ' locked' : ''}`, 'aria-hidden': 'true' }, icon(iconName)),
+    element('span', { class: 'compact-main' }, element('strong', { text: title }), element('small', { text: historyClock(ms) }), bar || ''),
+    element('span', { class: 'compact-side' }, amount ? element('span', { class: `compact-amount${amountClass}`, text: amount }) : '', pill || ''));
 }
 function renderHistory() {
   const list = $('history-list'); if (!list) { historyView.open = false; return; }
   const wallet = state?.profile?.address || '';
   if (wallet !== historyView.wallet) { historyView.wallet = wallet; historyView.shown = 5; }
-  const all = historyEntries();
-  BlockTimes.fill(all.slice(0, historyView.shown).filter(e => e.kind === 'receipt').map(e => e.r.height), () => { if (historyView.open) renderHistory(); });
-  // iOS 237: an unreadable row is skipped instead of failing the whole list.
-  list.replaceChildren(...all.slice(0, historyView.shown).map(e => { try { return e.kind === 'receipt' ? receiptRow(e.r) : sendRow(e.p, e.o); } catch { return null; } }).filter(Boolean));
+  const filters = $('history-filters');
+  if (filters) filters.replaceChildren(...HISTORY_FILTERS.map(([key, label]) => element('button', { class: `history-chip${historyView.filter === key ? ' active' : ''}`, id: `history-filter-${key}`, 'aria-pressed': String(historyView.filter === key), text: label,
+    onclick: () => { historyView.filter = key; historyView.shown = 5; renderHistory(); } })));
+  const all = historyEntries().filter(e => historyView.filter === 'all' || historyGroup(e) === historyView.filter)
+    .map(e => [e, historyTime(e)]).sort((a, b) => (b[0].pinned - a[0].pinned) || (b[1] - a[1]) || (b[0].key - a[0].key)).map(([e]) => e);
+  const shown = all.slice(0, historyView.shown);
+  BlockTimes.fill(shown.filter(e => e.kind === 'receipt').map(e => e.r.height), () => { if (historyView.open) renderHistory(); });
+  // Day groups; a pending transfer stays pinned at the top under "Pending". iOS 237: an unreadable row is skipped.
+  const out = []; let last = null;
+  for (const e of shown) {
+    let row; try { row = compactRow(e); } catch { continue; }
+    const day = e.pinned ? 'Pending' : historyDay(historyTime(e));
+    if (day !== last) { out.push(element('h3', { class: 'history-day', text: day })); last = day; }
+    out.push(row);
+  }
+  list.replaceChildren(...out);
   const older = all.length - historyView.shown;
   if (older > 0) list.append(element('button', { class: 'show-more-button', id: 'history-more', onclick: () => { historyView.shown += 20; renderHistory(); } }, `Show more · ${older} older`));
-  if (!all.length) list.append(empty('Keep the proof.', 'Your payments and verified receipts are saved here.'));
+  if (!all.length) list.append(historyView.filter === 'swaps' ? empty('No swaps yet.', 'Swaps made from this phone will show here.') : historyView.filter === 'stakes' ? empty('No stakes yet.', 'Stakes approved on this phone will show here.') : empty('Keep the proof.', 'Your payments and verified receipts are saved here.'));
 }
 function renderWallet() {
   if (!state) return;
@@ -1225,6 +1354,45 @@ function usdValue(noid) {
   if (value > 0 && value < 0.01) return '< $0.01';
   return value.toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 2 });
 }
+/**
+ * 15 Dec (owner, iOS/website kit 0100): a small NOID | USD switch on the Send amount. In USD the person types dollars and
+ * sees the NOID it makes; the NOID amount (6 decimals) is always what goes to review and is signed. No price, no USD.
+ */
+function priceText() { const p = Number(usdQuote?.usd); return p >= 1 ? `$${p.toFixed(2)}` : `$${Number(p.toPrecision(4))}`; }
+function usdToNoid(dollars) {
+  if (!priceFresh() || !/^\d+(\.\d{1,2})?$/.test(String(dollars).trim())) return '';
+  const micro = Math.round(Number(dollars) / Number(usdQuote.usd) * 1e6);
+  if (!Number.isFinite(micro) || micro <= 0) return '';
+  return formatMicronoid(BigInt(micro)).replace(/,/g, '').replace(/\.?0+$/, '');
+}
+function sendUnitSwitch(input, changed) {
+  let unit = 'NOID';
+  const line = element('small', { class: 'card-note send-usd-line', id: 'send-usd-line' });
+  const buttons = ['NOID', 'USD'].map(u => element('button', { class: `unit-chip${u === 'NOID' ? ' active' : ''}`, type: 'button', id: `send-unit-${u.toLowerCase()}`, 'aria-pressed': String(u === 'NOID'), text: u, onclick: () => set(u) }));
+  const node = element('div', { class: 'send-unit-switch', role: 'group', 'aria-label': 'Amount in' }, ...buttons);
+  function noid() { return unit === 'USD' ? usdToNoid(input.value) : input.value.trim(); }
+  function paint() {
+    buttons.forEach(b => { const on = b.textContent === unit; b.classList.toggle('active', on); b.setAttribute('aria-pressed', String(on)); });
+    input.placeholder = unit === 'USD' ? '0.00' : '0';
+    const typed = input.value.trim();
+    if (unit === 'USD') {
+      if (!priceFresh()) line.textContent = 'No USD price right now: switch to NOID';
+      else { const n = usdToNoid(typed); line.textContent = n ? `= ${n} NOID at ${priceText()} per NOID · the NOID amount is what is sent` : `Type dollars · ${priceText()} per NOID`; }
+    } else { const est = typed ? usdValue(typed.replace(/,/g, '')) : null; line.textContent = est && priceFresh() ? `≈ ${est} at ${priceText()} per NOID` : ''; }
+    line.hidden = !line.textContent;
+  }
+  function set(u) {
+    if (u === unit) return;
+    // Switching converts what's typed, so the amount means the same thing in the other unit.
+    const typed = input.value.trim();
+    if (u === 'USD' && typed && priceFresh()) { const v = Number(typed.replace(/,/g, '')) * Number(usdQuote.usd); input.value = Number.isFinite(v) ? v.toFixed(2) : ''; }
+    else if (u === 'NOID' && typed) input.value = usdToNoid(typed);
+    unit = u; paint(); changed?.();
+  }
+  input.addEventListener('input', paint);
+  paint();
+  return { node, line, noid, unit: () => unit, toNoid() { if (unit === 'USD') set('NOID'); }, paint };
+}
 async function refreshUsd(force) {
   clearTimeout(usdTimer); usdTimer = setTimeout(() => refreshUsd(), 60000);
   if (!state?.profile || state?.prefs?.live_prices === false || document.hidden) return;
@@ -1233,7 +1401,7 @@ async function refreshUsd(force) {
 }
 async function showCrashReports() {
   const reports = (await native('crash_reports')).reports || [];
-  const rows = reports.map(r => element('details', { class: 'crash-report' }, element('summary', {}, element('strong', { text: new Date(r.created_ms).toLocaleString('en') }), element('small', { text: r.headline })),
+  const rows = reports.map(r => element('details', { class: 'crash-report' }, element('summary', {}, element('strong', { text: new Date(r.created_ms).toLocaleString((window.P1WI18N?.lang || 'en')) }), element('small', { text: r.headline })),
     element('pre', { class: 'report-preview', text: r.text }),
     element('div', { class: 'modal-actions' }, element('button', { class: 'outline-button', text: 'Email to support', onclick: () => run(null, () => native('crash_email', { id: r.id })) }),
       element('button', { class: 'outline-button', text: 'Copy', onclick: () => copy(r.text) }),
@@ -1368,8 +1536,31 @@ function assetView() {
   const prices = new Map();
   if (!STORE_EDITION) for (const m of d.markets?.items || []) if (m.asset_id && m.price_denominator && m.price_denominator !== '0') prices.set(m.asset_id, m);
   const tokenTotals = new Map();
-  for (const t of tokens) { const prev = tokenTotals.get(t.asset_id); tokenTotals.set(t.asset_id, { ...t, units: String(BigInt(prev?.units || '0') + BigInt(t.units || '0')) }); }
+  // ONE staking (13 Dec): an output with unlock_height above the verified height is locked. It counts in the total, never
+  // in what can be sent; it opens by itself at that block.
+  const tip = BigInt(d.holdings?.height || 0);
+  for (const t of tokens) {
+    const prev = tokenTotals.get(t.asset_id), u = BigInt(t.units || '0');
+    let unlock = 0n; try { unlock = BigInt(t.unlock_height || '0'); } catch { }
+    const locked = unlock > tip, next = locked && (!prev?.next_unlock || unlock < BigInt(prev.next_unlock)) ? String(unlock) : prev?.next_unlock || '';
+    tokenTotals.set(t.asset_id, { ...t, units: String(BigInt(prev?.units || '0') + u), available: String(BigInt(prev?.available ?? '0') + (locked ? 0n : u)),
+      locked: String(BigInt(prev?.locked || '0') + (locked ? u : 0n)), next_unlock: next });
+  }
   return { nfts, listed, tokens: [...tokenTotals.values()], collections: [...collections.values()], floors, prices, height: d.holdings?.height };
+}
+/** "12.5 locked until block 652,433 (about 3 Mar)": blocks are about 30 s apart (ONE staking, 13 Dec). */
+function lockedLine(t, height) {
+  // 15 Dec (owner): short, so the row doesn't wrap to three lines: "230 locked · unlocks ~Dec 21". The block is on the token screen.
+  const at = Number(t.next_unlock || 0), left = Math.max(0, at - Number(height || 0));
+  const when = new Date(Date.now() + left * 30000).toLocaleDateString((window.P1WI18N?.lang || 'en'), { day: 'numeric', month: 'short' });
+  return hideBalances ? `Part locked · unlocks ~${when}` : `${shortUnits(t.locked)} locked · unlocks ~${when}`;
+}
+/** Whole tokens without trailing zeros ("230", "12.5"), for short lines. */
+function shortUnits(units) { return micro(units).replace(/,/g, '').replace(/\.?0+$/, '') || '0'; }
+/** At most 4 significant digits for small estimates ("0.08493"), so a row's second line fits. */
+function fourDigits(text) {
+  const n = Number(String(text).replace(/,/g, '')); if (!Number.isFinite(n) || n === 0) return String(text);
+  return n >= 1000 ? Math.round(n).toLocaleString('en-US') : String(Number(n.toPrecision(4)));
 }
 function tokenValueNoid(token, market) {
   if (!market) return null;
@@ -1431,11 +1622,12 @@ function renderAssets() {
     for (const t of view?.tokens || []) {
       if (HiddenAssets.token(t.asset_id)) continue;
       const m = mediaFor(t.metadata_hash); const market = view.prices.get(t.asset_id);
-      const icon = m?.thumbnail ? element('img', { src: m.thumbnail, alt: '' }) : ((m?.symbol || m?.name) ? element('span', { class: 'round small', text: (m.symbol || m.name).slice(0, 1) }) : element('span', { class: 'round small' }, icon('cube')));
-      const price = market ? `1 = ${formatMicronoid(BigInt(market.price_numerator) * 1000000n / BigInt(market.price_denominator))} NOID` : STORE_EDITION ? 'Token' : 'No NOID pool';
+      const badge = m?.thumbnail ? element('img', { src: m.thumbnail, alt: '' }) : ((m?.symbol || m?.name) ? element('span', { class: 'round small', text: (m.symbol || m.name).slice(0, 1) }) : element('span', { class: 'round small' }, icon('cube')));  // 13 Dec: was named icon, which hid icon() (a token row without artwork or a name threw)
+      const price = market ? `1 = ${fourDigits(formatMicronoid(BigInt(market.price_numerator) * 1000000n / BigInt(market.price_denominator)))} NOID` : STORE_EDITION ? 'Token' : 'No NOID pool';
       const value = tokenValueNoid(t, market);
-      rows.append(hideOnHold(element('button', { class: 'asset-row token-row', onclick: () => AssetSendUI.show({ type: 'token', asset_id: t.asset_id, units: t.units }, m) }, icon, element('span', {}, element('strong', { text: m?.symbol || m?.name || 'Token' }), element('small', { text: price })),
-        element('span', { class: 'asset-amount' }, hideBalances ? '••••' : micro(t.units), element('small', { text: value && !hideBalances ? `≈ ${value} NOID${usdValue(value) ? ' · ' + usdValue(value) : ''}` : '' }))), 'token', t.asset_id, m?.symbol || m?.name || 'Token'));
+      rows.append(hideOnHold(element('button', { class: 'asset-row token-row', onclick: () => AssetSendUI.show({ type: 'token', asset_id: t.asset_id, units: t.available ?? t.units, locked: t.locked }, m) }, badge, element('span', {}, element('strong', { text: m?.symbol || m?.name || 'Token' }), element('small', { text: price })),
+        element('span', { class: 'asset-amount' }, hideBalances ? '••••' : micro(t.units), element('small', { class: 'asset-value', text: value && !hideBalances ? `≈ ${fourDigits(value)} NOID${usdValue(value) ? ' · ' + usdValue(value) : ''}` : '' }),
+          t.locked && t.locked !== '0' ? element('small', { class: 'asset-locked', text: lockedLine(t, view.height) }) : '')), 'token', t.asset_id, m?.symbol || m?.name || 'Token'));
     }
   }
   const home = $('collections-card'), list = $('collection-rows');
@@ -1513,7 +1705,7 @@ function showNft(item, collectionName) {
     media.description ? element('p', { class: 'card-note', text: media.description }) : element('span'),
     AssetSendUI.lockedNft(item.collection_id, item.serial) ? element('p', { class: 'card-note', text: 'Pending transfer · locked until the network’s verified receipt or the transfer’s verified expiry.' })
       : owned && !listed ? element('button', { class: 'primary-button', text: 'Send this NFT ↗', onclick: () => AssetSendUI.show({ type: 'nft', collection_id: item.collection_id, serial: item.serial }, media) }) : element('span'),
-    show && owned ? element('div', { class: 'modal-actions' }, action('Save to Photos', 'asset_save', 'Saved to Photos › Parano1d.'), action('Set as wallpaper', 'asset_wallpaper', 'Wallpaper set.'), action('Share', 'asset_share', 'Choose where to share it.')) : element('span'),
+    show && owned ? element('div', { class: 'modal-actions' }, action('Save to Photos', 'asset_save', 'Saved to Photos › Parano1d.'), action('Save as profile picture', 'asset_profile_picture', 'Saved a 400 × 400 square to Photos › Parano1d.'), action('Set as wallpaper', 'asset_wallpaper', 'Wallpaper set.'), action('Share', 'asset_share', 'Choose where to share it.')) : element('span'),
     element('div', { class: 'home-card id-card' }, idRow('Collection ID', item.collection_id), idRow('Owner', item.owner || state.profile?.address || ''), idRow('Metadata hash', item.metadata_hash)),
     element('p', { class: 'card-note', text: 'Artwork is checked against the hash recorded on-chain. Tap an ID to copy it.' })], 'NFT');
 }
@@ -1536,7 +1728,7 @@ function showNftFullScreen(item, media, src, owned) {
   const layer = element('div', { class: 'fullscreen-layer', role: 'dialog', 'aria-label': media.name || 'NFT' }, img, close);
   if (owned && externalMedia()) {
     const act = (label, op, done) => element('button', { class: 'outline-button', text: label, onclick: () => run(null, async () => { await native(op, { hash: item.metadata_hash, name: media.name || 'NFT' }); toast(done); }) });
-    layer.append(element('div', { class: 'fullscreen-actions' }, act('Save to Photos', 'asset_save', 'Saved to Photos › Parano1d.'), act('Set as wallpaper', 'asset_wallpaper', 'Wallpaper set.'), act('Share', 'asset_share', 'Choose where to share it.')));
+    layer.append(element('div', { class: 'fullscreen-actions' }, act('Save to Photos', 'asset_save', 'Saved to Photos › Parano1d.'), act('Save as profile picture', 'asset_profile_picture', 'Saved a 400 × 400 square to Photos › Parano1d.'), act('Set as wallpaper', 'asset_wallpaper', 'Wallpaper set.'), act('Share', 'asset_share', 'Choose where to share it.')));
   }
   close.onclick = () => layer.remove();
   document.body.append(layer);
@@ -1760,12 +1952,15 @@ function showSend(prefill) {
   const link = prefill && typeof prefill === 'object' && prefill.paymentLink ? prefill : null;
   const address = field('Recipient NOID address', { value: link?.to || peer?.address || '', placeholder: 'o1…' });
   const preset = link ? link.amount : prefill;
-  const amount = field('Amount · NOID', { placeholder: '0.00', ...(typeof preset === 'string' && preset ? { value: preset } : {}) }); amount.input.inputMode = 'decimal';
-  const button = element('button', { class: 'primary-button', text: 'Review payment ↗', onclick: () => reviewPayment(address.input.value.trim(), amount.input.value, '', button) });
-  for (const input of [address.input, amount.input]) input.addEventListener('input', () => QuietPlan.schedule(address.input.value.trim(), amount.input.value, false));
-  const book = element('button', { class: 'text-button', id: 'send-address-book', text: 'Address book', onclick: () => AddressBook.show((to) => showSend({ paymentLink: true, to, amount: amount.input.value })) });
-  const quickLayout = element('button', { class: 'text-button', id: 'send-quick-layout', text: 'Quick layout', onclick: () => { try { localStorage.setItem('send.layout.v2', 'quick'); } catch { } $('modal').close(); showSend({ paymentLink: true, to: address.input.value.trim(), amount: amount.input.value }); } });
-  modal('Send NOID.', [element('button', { class: 'text-button', id: 'send-tap-standard', text: 'Tap to pay ↗', onclick: showTapPay }), ...blockedNotices(), scannedField('address', address, null, null, amount.input), book, amount.label, element('p', { text: state.connection?.online ? 'Exact fee shown before you approve.' : 'Use the balance last checked on this phone. A nearby person can carry your payment to the network.' }), button, quickLayout], 'NOID / SEND');
+  const amount = field('Amount', { placeholder: '0.00', ...(typeof preset === 'string' && preset ? { value: preset } : {}) }); amount.input.inputMode = 'decimal';
+  const unitSwitch = sendUnitSwitch(amount.input, () => QuietPlan.schedule(address.input.value.trim(), unitSwitch.noid(), false));
+  const button = element('button', { class: 'primary-button', text: 'Review payment ↗', onclick: () => {
+    if (unitSwitch.unit() === 'USD' && !unitSwitch.noid()) { toast(priceFresh() ? 'Type a dollar amount (up to 2 decimals).' : 'No USD price right now: switch to NOID'); return; }
+    reviewPayment(address.input.value.trim(), unitSwitch.noid(), '', button); } });
+  for (const input of [address.input, amount.input]) input.addEventListener('input', () => QuietPlan.schedule(address.input.value.trim(), unitSwitch.noid(), false));
+  const book = element('button', { class: 'text-button', id: 'send-address-book', text: 'Address book', onclick: () => AddressBook.show((to) => showSend({ paymentLink: true, to, amount: unitSwitch.noid() })) });
+  const quickLayout = element('button', { class: 'text-button', id: 'send-quick-layout', text: 'Quick layout', onclick: () => { try { localStorage.setItem('send.layout.v2', 'quick'); } catch { } $('modal').close(); showSend({ paymentLink: true, to: address.input.value.trim(), amount: unitSwitch.noid() }); } });
+  modal('Send NOID.', [element('button', { class: 'text-button', id: 'send-tap-standard', text: 'Tap to pay ↗', onclick: showTapPay }), ...blockedNotices(), scannedField('address', address, null, null, amount.input), book, element('div', { class: 'send-amount-row' }, amount.label, unitSwitch.node), unitSwitch.line, element('p', { text: state.connection?.online ? 'Exact fee shown before you approve.' : 'Use the balance last checked on this phone. A nearby person can carry your payment to the network.' }), button, quickLayout], 'NOID / SEND');
 }
 
 /** iOS Quick Send: choose a person, then an amount. Same review and confirmation as Standard Send (reviewPayment). */
@@ -1797,7 +1992,7 @@ async function showQuickSend(prefill) {
     if (valid(a) && !editing) chosen.replaceChildren(avatarOf(a), element('span', { class: 'row-text' }, element('strong', { text: nameOf(a) }), element('small', { class: 'mono', id: 'quick-short-address', text: `${a.slice(0, 9)}…${a.slice(-6)}` })),
       element('button', { class: 'text-button', id: 'quick-change', text: 'Change', onclick: () => { editing = true; update(); address.input.focus(); } }),
       element('span', { class: 'quick-check', 'aria-hidden': 'true' }, icon('check')),
-      element('button', { class: 'text-button', id: 'quick-save', text: 'Save', onclick: () => AddressBook.save(a, people.get(a)?.id || '', () => showQuickSend({ paymentLink: true, to: a, amount: amount.input.value })) }));
+      element('button', { class: 'text-button', id: 'quick-save', text: 'Save', onclick: () => AddressBook.save(a, people.get(a)?.id || '', () => showQuickSend({ paymentLink: true, to: a, amount: unitSwitch.noid() })) }));
     else chosen.replaceChildren(a && !valid(a) ? element('small', { class: 'orange', text: 'Enter a valid o1… address.' }) : editing ? element('small', { text: 'Edit the address, then tap Done.' }) : element('small', { text: 'Choose a person below, scan a QR code or paste an address.' }),
       editing && valid(a) ? element('button', { class: 'text-button', id: 'quick-done', text: 'Done', onclick: () => { editing = false; update(); } }) : '');
     address.label.hidden = valid(a) && !editing;
@@ -1806,9 +2001,9 @@ async function showQuickSend(prefill) {
   address.input.addEventListener('change', () => { if (valid(address.input.value.trim())) { editing = false; update(); } });
   const scanField = scannedField('address', address, null, null, () => amount.input), scan = scanField.querySelector('.scan-trigger');
   scan.classList.add('outline-button', 'quick-scan'); scan.setAttribute('aria-label', 'Scan a NOID address');
-  const paste = element('button', { class: 'outline-button quick-paste', type: 'button', onclick: () => run(paste, async () => { const pasted = await native('paste_address'); address.input.value = pasted.address; if (pasted.amount && /^\d+(\.\d{1,6})?$/.test(pasted.amount)) amount.input.value = pasted.amount; update(); }) }, icon('copy'), 'Paste');
+  const paste = element('button', { class: 'outline-button quick-paste', type: 'button', onclick: () => run(paste, async () => { const pasted = await native('paste_address'); if (pasted.amount) unitSwitch.toNoid(); address.input.value = pasted.address; if (pasted.amount && /^\d+(\.\d{1,6})?$/.test(pasted.amount)) amount.input.value = pasted.amount; update(); }) }, icon('copy'), 'Paste');
   const amount = field('Amount', { placeholder: '0', ...(preset ? { value: preset } : {}) }); amount.input.inputMode = 'decimal'; amount.input.classList.add('quick-amount');
-  amount.label.append(element('span', { class: 'quick-unit', text: 'NOID' }));
+  const unitSwitch = sendUnitSwitch(amount.input, () => planQuietly());
   // iOS 38/237 #18: percentages are of what's available now (coins no pending payment uses).
   const spendable = spendableCoins();
   const balance = state.chain?.height ? (spendable != null && pendingForBalance().length ? formatMicronoid(spendable).replace(/,/g, '') : state.chain.balance) : '';
@@ -1821,17 +2016,20 @@ async function showQuickSend(prefill) {
   function setMax(on) {
     sendMax = on; maxView.hidden = !on; amount.label.hidden = on;
     percentButtons.forEach(b => b.classList.toggle('active', on && b.dataset.max === '1'));
+    if (on) unitSwitch.toNoid(); // Max is in NOID
     if (!on) { amount.input.value = ''; amount.input.focus(); }
-    QuietPlan.schedule(address.input.value.trim(), amount.input.value, sendMax);
+    QuietPlan.schedule(address.input.value.trim(), unitSwitch.noid(), sendMax);
   }
   const percent = (p) => { const b = element('button', { class: 'outline-button', text: `${p}%`, onclick: () => {
-    setMax(false);
+    setMax(false); unitSwitch.toNoid();
     const [whole, fraction = ''] = String(balance).replace(/,/g, '').split('.');
     try { amount.input.value = formatMicronoid(BigInt(whole + fraction.padEnd(6, '0').slice(0, 6)) * BigInt(p) / 100n).replace(/,/g, ''); } catch { }
   } }); b.disabled = !balance; percentButtons.push(b); return b; };
   const maxButton = element('button', { class: 'outline-button', id: 'quick-max-button', 'data-max': '1', text: 'Max', onclick: () => setMax(true) }); maxButton.disabled = !balance; percentButtons.push(maxButton);
-  const button = element('button', { class: 'primary-button', text: 'Review payment ↗', onclick: () => reviewPayment(address.input.value.trim(), amount.input.value, '', button, undefined, '', sendMax) });
-  const planQuietly = () => QuietPlan.schedule(address.input.value.trim(), amount.input.value, sendMax);
+  const button = element('button', { class: 'primary-button', text: 'Review payment ↗', onclick: () => {
+    if (!sendMax && unitSwitch.unit() === 'USD' && !unitSwitch.noid()) { toast(priceFresh() ? 'Type a dollar amount (up to 2 decimals).' : 'No USD price right now: switch to NOID'); return; }
+    reviewPayment(address.input.value.trim(), unitSwitch.noid(), '', button, undefined, '', sendMax); } });
+  function planQuietly() { QuietPlan.schedule(address.input.value.trim(), unitSwitch.noid(), sendMax); }
   address.input.addEventListener('input', planQuietly); amount.input.addEventListener('input', planQuietly);
   for (const b of percentButtons) b.addEventListener('click', planQuietly);
   // One "Confirming · N" list above Review: Available to send, then one line per transfer (iOS 229).
@@ -1844,7 +2042,7 @@ async function showQuickSend(prefill) {
   // iOS Quick Send: favourites first, then categories (when grouped), then saved addresses.
   const grouped = AddressBook.groupInSend(), categoryNames = new Set((book.categories || []).map(c => c.name));
   const inCategory = (a) => grouped && categoryNames.has(saved.get(a)?.category || '');
-  const pick = (address) => { $('modal').close(); showQuickSend({ paymentLink: true, to: address, amount: amount.input.value }); };
+  const pick = (address) => { $('modal').close(); showQuickSend({ paymentLink: true, to: address, amount: unitSwitch.noid() }); };
   nodes.push(element('div', { class: 'quick-head' }, element('h3', { class: 'quick-title', text: 'Connected contacts' }),
     element('button', { class: 'text-button', id: 'quick-all-contacts', text: 'All contacts', onclick: () => showConnectedContacts((c) => pick(c.address)) })));
   const contactList = Favorites.sort((state.contacts || []).filter(c => valid(c.address) && !inCategory(c.address)));
@@ -1855,13 +2053,13 @@ async function showQuickSend(prefill) {
   }
   if (saved.size) {
     nodes.push(element('div', { class: 'quick-head' }, element('h3', { class: 'quick-title', text: 'Saved addresses' }),
-      element('button', { class: 'text-button', id: 'quick-categories', text: grouped ? 'Categories on' : 'Categories off', onclick: () => { try { localStorage.setItem('send.contactCategoriesVisible', grouped ? '0' : '1'); } catch { } $('modal').close(); showQuickSend({ paymentLink: true, to: address.input.value.trim(), amount: amount.input.value }); } }),
+      element('button', { class: 'text-button', id: 'quick-categories', text: grouped ? 'Categories on' : 'Categories off', onclick: () => { try { localStorage.setItem('send.contactCategoriesVisible', grouped ? '0' : '1'); } catch { } $('modal').close(); showQuickSend({ paymentLink: true, to: address.input.value.trim(), amount: unitSwitch.noid() }); } }),
       element('button', { class: 'text-button', id: 'quick-address-book', text: 'Address book', onclick: () => AddressBook.show(pick) })));
     nodes.push(strip([...saved.values()].filter(e => !inCategory(e.address)).map(e => e.address)));
   }
-  const standard = element('button', { class: 'text-button', id: 'quick-standard', text: 'Standard layout', onclick: () => { try { localStorage.setItem('send.layout.v2', 'standard'); } catch { } $('modal').close(); showSend({ paymentLink: true, to: address.input.value.trim(), amount: amount.input.value }); } });
+  const standard = element('button', { class: 'text-button', id: 'quick-standard', text: 'Standard layout', onclick: () => { try { localStorage.setItem('send.layout.v2', 'standard'); } catch { } $('modal').close(); showSend({ paymentLink: true, to: address.input.value.trim(), amount: unitSwitch.noid() }); } });
   nodes.push(element('section', { class: 'quick-panel' }, element('strong', { text: 'To' }), chosen, address.label),
-    element('section', { class: 'quick-panel quick-amount-panel' }, amount.label, maxView,
+    element('section', { class: 'quick-panel quick-amount-panel' }, element('div', { class: 'send-amount-row' }, amount.label, unitSwitch.node), unitSwitch.line, maxView,
       element('div', { class: 'quick-percent' }, percent(25), percent(50), percent(75), maxButton),
       element('small', { class: 'card-note', text: balance ? `${balance} NOID verified on this phone` : 'Balance awaiting verification' }),
       element('small', { class: 'card-note', id: 'quick-fee', text: 'Network fee: shown exactly on Review, before you approve.' })),
@@ -2237,7 +2435,15 @@ function showReceipt(receipt) {
   // iOS SaveableAddress: the recipient of a payment you sent can be named and saved to the address book.
   const to = receipt.to || (state.prepared_payments || []).find(p => p.txid === receipt.txid)?.to;
   const save = /^o1[0-9a-z]{20,126}$/.test(to || '') ? element('button', { class: 'text-button receipt-save', id: 'receipt-save-address', onclick: () => AddressBook.save(to, '', () => showReceipt(receipt)) }, icon('person'), `To ${AddressBook.nameFor(to) || shortAddr(to)} · Save address`) : '';
-  modal('Payment verified.', [element('strong', { class: 'receipt-amount', text: amount ? `${amount} NOID` : 'Payment included in the blockchain' }), save, element('p', { text: `Checked on this phone. ${receipt.finalized ? 'Final confirmation reached.' : `${receipt.confirmations || 1} confirmations when checked.`}` }), element('details', { class: 'advanced-settings' }, element('summary', { text: 'Payment details' }), element('p', { text: `Block ${receipt.height}` }), element('div', { class: 'detail', text: receipt.txid }), element('button', { class: 'outline-button', text: 'Copy transaction ID', onclick: () => copy(receipt.txid) }), explorerButton(receipt.txid))], 'PAYMENT RECEIPT');
+  // 14 Dec (owner, iOS 101): the tile ("You sent" / "You received" and the quantity), then amount, fee and total.
+  const sentPacket = (state.prepared_payments || []).find(p => p.txid === receipt.txid);
+  const direction = sentPacket || receipt.direction === 'sent' ? 'sent' : 'received';
+  const fee = sentPacket?.fee;
+  let total = ''; try { if (direction === 'sent' && amount && fee) total = formatMicronoid(microNoid(amount) + microNoid(fee)); } catch { }
+  const lines = amount ? [element('div', { class: 'review-row' }, element('span', { text: direction === 'sent' ? 'Amount sent' : 'Amount received' }), element('strong', { text: hideBalances ? '••••' : `${amount} NOID` })),
+    fee ? element('div', { class: 'review-row' }, element('span', { text: 'Network fee' }), element('span', { text: `${fee} NOID` })) : '',
+    total && !hideBalances ? element('div', { class: 'review-row' }, element('span', { text: 'Total' }), element('strong', { text: `${total} NOID` })) : ''] : [element('strong', { class: 'receipt-amount', text: 'Payment included in the blockchain' })];
+  modal('Payment verified.', [amount ? txTile(direction, amount) : '', ...lines, save, element('p', { text: `Checked on this phone. ${receipt.finalized ? 'Final confirmation reached.' : `${receipt.confirmations || 1} confirmations when checked.`}` }), element('details', { class: 'advanced-settings' }, element('summary', { text: 'Payment details' }), element('p', { text: `Block ${receipt.height}` }), element('div', { class: 'detail', text: receipt.txid }), element('button', { class: 'outline-button', text: 'Copy transaction ID', onclick: () => copy(receipt.txid) }), explorerButton(receipt.txid))], 'PAYMENT RECEIPT');
 }
 /** iOS TransactionExplorerLink: Parano1d World's explorer when it answers its status check, NOID Scan otherwise. */
 function explorerButton(txid) {
@@ -2280,6 +2486,7 @@ if (typeof GiftCardsUI !== 'undefined') GiftCardsUI.setup();
 $('compose').addEventListener('keydown', (event) => { if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && matchMedia('(min-width:761px)').matches) { event.preventDefault(); $('compose-form').requestSubmit(); } });
 document.querySelectorAll('[data-tab]').forEach((button) => button.addEventListener('click', () => selectTab(button.dataset.tab)));
 document.querySelectorAll('[data-chat]').forEach((button) => button.addEventListener('click', () => selectTab(button.dataset.chat)));
+if (typeof SocialUI !== 'undefined') SocialUI.setup(); // after the [data-tab] wiring: the extra tab has its own handler
 // Paranoid mode, My VPN and the connection status live in the Home "Connection" card, like iOS settings rows.
 ['connection', 'vpn-switch', 'vpn-description', 'paranoid-description'].forEach((id) => { const node = $(id); if (node) $('connection-strip').append(node); });
 document.querySelector('.masthead').prepend($('paranoid-switch'));

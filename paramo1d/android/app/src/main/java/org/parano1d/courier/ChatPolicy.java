@@ -19,12 +19,17 @@ final class ChatPolicy {
         return visible;
     }
     static JSONArray messages(JSONArray source, boolean paranoid) {
-        if (!paranoid) return source;
         JSONArray visible = new JSONArray();
         for (int i=0;i<source.length();i++) {
             JSONObject item=source.optJSONObject(i);
-            if(item!=null && item.optString("chat").startsWith("d:")) visible.put(item);
+            if(item!=null && (!paranoid || item.optString("chat").startsWith("d:"))) visible.put(withoutOriginal(item));
         }
         return visible;
+    }
+    /** The signed original kept for a device move never goes to the page. */
+    static JSONObject withoutOriginal(JSONObject item) {
+        if (!item.has("envelope")) return item;
+        try { JSONObject copy = new JSONObject(); for (java.util.Iterator<String> it = item.keys(); it.hasNext(); ) { String k = it.next(); if (!k.equals("envelope")) copy.put(k, item.get(k)); } return copy; }
+        catch (Exception unreadable) { return item; }
     }
 }

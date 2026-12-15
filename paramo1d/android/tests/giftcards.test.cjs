@@ -13,7 +13,7 @@ async function main() {
     for (const width of [320, 390]) {
     const page = await browser.newPage({ viewport: { width, height: 844 } });
     page.on('pageerror', (e) => errors.push(e.message));
-    await page.addInitScript(() => { window.testKeepHome = true; try { localStorage.setItem('parano1d.giftcards.tab', 'on'); } catch { } });
+    await page.addInitScript(() => { window.testKeepHome = true; window.testHeldPoll = 200; try { localStorage.setItem('parano1d.giftcards.tab', 'on'); } catch { } });
     await bridge(page);
     await page.addInitScript((KEY) => {
       const base = window.Paramo1d.request.bind(window.Paramo1d);
@@ -36,6 +36,7 @@ async function main() {
         if (r.op === 'merch_balance') return reply({ code: 'NOID-AAAA-BBBB-CCCC-DDDD', left_cents: 1250, issued_cents: 2500 });
         if (r.op === 'gift_check') return reply({ gift_address: 'o1gift', balance: '1.000000', balance_micronoid: '1000000', height: 300001 });
         if (r.op === 'gift_card_funded') { cards = cards.map(c => c.address === r.address ? (({ unfunded, ...rest }) => ({ ...rest, fund_txid: r.txid, ...(r.micro ? { micro: r.micro } : {}) }))(c) : c); return reply({ cards }); }
+        if (r.op === 'gift_card_held') return reply({ address: r.address, micro: window.testHeld || '0' });
         if (r.op === 'paste_text') return reply({ text: window.testClipboard || '' });
         if (r.op === 'payment_preview' && r.send_max) return window.testBusyCard ? fail('All NOID here is already in a transfer that is confirming. Try again after it confirms.')
           : reply({ review_id: 'review-max', to: r.address, amount: '0.990000', fee: '0.010000', total: '1.000000', left_pieces: window.testLeftPieces || 0, height: 300001, valid_through_height: 300096 });
@@ -99,7 +100,7 @@ async function main() {
     assert.equal(await page.locator('#gc-fund').isDisabled(), false, 'Fund stays on the card');
     assert.equal(await page.locator('.gc-step-n').count() + await page.getByText(/STEP \d OF \d/).count(), 0, 'No step labels on the made card');
     await page.check('#gc-saved');
-    assert.equal(await page.locator('#gc-share').isDisabled(), true, 'Sending waits for funding');
+    assert.equal(await page.locator('#gc-send, #gc-share, #gc-print, #gc-email, #gc-phone').count(), 0, 'No send or print options before funding (13 Dec)');
     await page.uncheck('#gc-saved');
     await page.click('#gc-fund'); await page.locator('#sheet-approve').waitFor();
     await page.click('#sheet-approve'); await page.click('#sheet-approve');
@@ -111,9 +112,26 @@ async function main() {
     assert.equal(await page.locator('#gc-fund').count(), 0, 'No second Fund button');
     assert.equal(saved.micro, '25000000'); assert.equal(saved.design, 'gold'); assert.equal(saved.from, 'Jordan'); assert.equal(saved.usd_cents, 0, 'An exact NOID card has no dollar value');
     assert.equal(saved.index, 20); assert.equal(saved.root, 'o1rootwallet');
+    assert.equal(await page.locator('#gc-code').isVisible(), true, 'The claim code shows at once so it can be saved');
+    // 13 Dec (owner): no card picture and no sending until the card's address holds NOID.
+    assert.equal(await page.locator('.gc-preview .gc-face:not(.gc-face-blank)').count(), 0, 'No picture before the card is loaded');
+    assert.equal(await page.locator('#gc-face-pending').innerText(), '', 'The blank card carries no amount, names or message');
+    assert.equal(await page.locator('#gc-pending-note').innerText(), 'Waiting for the NOID to reach the card. The card, and the options to send or print it, appear once it’s loaded.');
+    await page.locator('#gc-held-empty').waitFor();
+    await page.screenshot({ path: path.join(output, `giftcards-blank-${width}.png`) });
+    await page.check('#gc-saved');
+    assert.equal(await page.locator('#gc-send, #gc-email-send, #gc-text, #gc-share, #gc-print, #gc-email, #gc-phone').count(), 0, 'Send and print are hidden until the card holds NOID');
+    await page.evaluate(() => { window.testHeld = '25000000'; });
+    await page.locator('#gc-fund-state').getByText('LOADED').waitFor();
+    for (const id of ['#gc-email-send', '#gc-text', '#gc-share', '#gc-print']) assert.equal(await page.locator(id).isDisabled(), false, `${id} on once loaded and the code is saved`);
+    await page.uncheck('#gc-saved');
     for (const id of ['#gc-email-send', '#gc-text', '#gc-share', '#gc-print']) assert.equal(await page.locator(id).isDisabled(), true, `${id} locked until the code is saved`);
     assert.equal(await page.locator('#gc-code-send').isVisible(), false);
     await page.check('#gc-saved');
+    assert((await page.evaluate(() => window.gcCalls)).filter(c => c.op === 'gift_card_held').every(c => c.address === 'o1giftcardaddressfixture00000000000000000000000000000000000'), 'Checks only the card address');
+    assert.equal(await page.locator('#gc-held-differs').count(), 0, 'No note when the held amount is the card amount');
+    assert.equal(await page.locator('.gc-preview .gc-amount strong').innerText(), '25');
+    assert.equal(await page.locator('#gc-saved').isChecked(), true, 'The saved tick survives the redraw');
     await page.click('#gc-share');
     await page.waitForFunction(() => window.gcCalls.some(c => c.op === 'gift_share_image'));
     const sharedCall = (await page.evaluate(() => window.gcCalls)).filter(c => c.op === 'gift_share_image').pop();
@@ -181,6 +199,8 @@ async function main() {
     await page.click('#gift-code-paste');
     assert.equal(await page.inputValue('#gift-code'), code, 'Paste picks the code out of the whole message');
     await page.click('#gift-check'); await page.locator('#gift-claim').waitFor({ timeout: 30000 });
+    assert.equal(await page.locator('#gift-holds').innerText(), 'This card holds 1 NOID. Ignore any other amount you were shown.', 'The claim screen names the verified amount (13 Dec)');
+    assert.equal(await page.locator('#gift-face .gc-amount strong').innerText(), '1', 'The claim card shows what it holds');
     await page.evaluate(() => { window.testLeftPieces = 96; });
     await page.click('#gift-claim'); await page.locator('#sheet-approve').waitFor();
     const maxPlan = (await page.evaluate(() => window.gcCalls)).filter(c => c.op === 'payment_preview').pop();
@@ -200,10 +220,30 @@ async function main() {
     assert.equal(await page.locator('#gc-code').count(), 0, 'No claim code for One-step');
     assert.equal(await page.locator('#gc-saved').count(), 0, 'One-step has no tick (iOS 215)');
     await page.locator('#sheet-approve').waitFor(); await page.click('#sheet-approve'); await page.click('#sheet-approve');
+    await page.evaluate(() => { window.testHeld = '0'; });
     await page.click('#gc-funded-continue');
-    assert.equal(await page.locator('#gc-text').isDisabled(), false, 'One-step sends once funded, no tick');
+    assert.equal(await page.locator('#gc-text').count(), 0, 'One-step waits for the NOID to be on the card');
+    // 13 Dec (owner): a card typed as a large amount that holds only 0.1 NOID never shows or sends the typed amount.
+    await page.evaluate(() => { window.testHeld = '100000'; });
+    await page.locator('#gc-held-differs').waitFor();
+    const typedOne = (await page.evaluate(() => window.gcCalls)).filter(c => c.op === 'gift_card_save').pop().micro;
+    assert.notEqual(typedOne, '100000');
+    assert.equal(await page.locator('.gc-preview .gc-amount strong').innerText(), '0.1', 'The picture shows what the card holds');
+    assert.match(await page.locator('#gc-held-differs').innerText(), /This card holds 0\.1 NOID, not the [\d,.]+ NOID you entered\./);
+    await page.screenshot({ path: path.join(output, `giftcards-held-differs-${width}.png`) });
+    // A long held amount still fits the card front, with one NOID label.
+    await page.evaluate(() => { const box = document.createElement('div'); box.className = 'gc-preview'; box.id = 'gc-long-test'; box.style.width = getComputedStyle(document.querySelector('.gc-preview')).width;
+      box.append(GiftThemes.face({ design: 'christmas', amount: GiftThemes.plain('1234567891234'), to: 'Alex', from: '', message: 'Wishing you a wonderful year ahead.', address: 'o1x' })); document.querySelector('.gc-preview').after(box); });
+    assert.match(await page.locator('#gc-long-test .gc-amount').innerText(), /1,234,567\.891234/);
+    const fits = await page.locator('#gc-long-test .gc-amount').evaluate(n => { const a = n.getBoundingClientRect(), f = n.closest('.gc-face').getBoundingClientRect(); return a.right <= f.right + 0.5 && a.left >= f.left - 0.5 && [...n.children].every(c => c.scrollWidth <= c.clientWidth + 1 && c.getBoundingClientRect().right <= f.right + 0.5) && (n.textContent.match(/NOID/g) || []).length === 1; });
+    assert.equal(fits, true, 'A long amount fits the card with one NOID label');
+    await page.locator('#gc-long-test').screenshot({ path: path.join(output, `giftcards-held-long-${width}.png`) });
+    await page.evaluate(() => document.getElementById('gc-long-test').remove());
+    assert.equal(await page.locator('#gc-text').isDisabled(), false, 'One-step sends once loaded, no tick');
     await page.click('#gc-text');
     const oneSms = (await page.evaluate(() => window.gcCalls)).filter(c => c.op === 'gift_compose').pop();
+    assert(oneSms.body.includes('0.1 NOID') && !/\b223 NOID/.test(oneSms.body), 'The message names the held amount only');
+    assert(!/\$\d/.test(oneSms.body), 'No dollar value when the held amount differs');
     const oneLink = oneSms.body.match(/https:\/\/parano1dworld\.com\/gift\/\S+/)[0];
     assert.equal(oneLink, `https://parano1dworld.com/gift/christmas#k=${KEY}&d=christmas&t=Alex&m=Wishing%20you%20a%20wonderful%20year%20ahead.`);
     assert(oneSms.body.includes("No code needed: whoever opens this link first can claim it, so claim it soon and don't forward it."));
@@ -243,8 +283,18 @@ async function main() {
     await page.locator('#gift-claim').waitFor({ timeout: 20000 });
     assert.match(await page.locator('#modal').innerText(), /Take back/);
     assert.equal(await page.locator('#gift-claim').innerText(), 'Take back 1.000000 NOID');
+    assert.equal(await page.locator('#gift-holds').count(), 0, 'Take back has no "ignore" line');
     assert.equal((await page.evaluate(() => window.gcCalls)).filter(c => c.op === 'gift_check').pop().gift_key, KEY, 'The remade key is checked like any card');
     await page.evaluate(() => $('modal').close());
+    // Share again (the card's own page, 13 Dec): blank card while checking, "No NOID on this card" when empty, then drawn from what it holds.
+    await page.evaluate(() => { window.testHeld = '0'; });
+    await page.locator('.gc-share-again').first().click();
+    await page.locator('#gc-held-empty').getByText('No NOID on this card.').waitFor({ timeout: 20000 });
+    assert.equal(await page.locator('.gc-preview .gc-face:not(.gc-face-blank)').count() + await page.locator('#gc-send').count(), 0, 'An empty card has no picture and no send options');
+    await page.evaluate(() => { window.testHeld = '1500000'; });
+    await page.locator('#gc-fund-state').getByText('LOADED').waitFor();
+    assert.equal(await page.locator('.gc-preview .gc-amount strong').innerText(), '1.5');
+    await page.click('#gc-another');
     await page.click('#gc-find'); await page.getByText('1 unclaimed card from this wallet. Tap Take back to move the NOID home.').waitFor();
     const foundSave = (await page.evaluate(() => window.gcCalls)).filter(c => c.op === 'gift_card_save').pop();
     assert.equal(foundSave.address, 'o1foundcard'); assert.equal(foundSave.index, 3); assert.equal(foundSave.root, 'o1rootwallet');

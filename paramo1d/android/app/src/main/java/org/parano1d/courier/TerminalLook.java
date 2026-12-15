@@ -108,11 +108,11 @@ final class TerminalLook {
         int ring = Math.round(150 * dp);
         LinearLayout.LayoutParams emblemLayout = new LinearLayout.LayoutParams(ring, ring); emblemLayout.bottomMargin = Math.round(10 * dp);
         column.addView(emblem, emblemLayout);
-        TextView name = new TextView(context); name.setText("Parano1d"); name.setTextColor(ink(orange)); name.setGravity(Gravity.CENTER);
+        TextView name = new TextView(context); name.setText(I18n.t("Parano1d")); name.setTextColor(ink(orange)); name.setGravity(Gravity.CENTER);
         name.setTypeface(Typeface.create("sans-serif-black", Typeface.NORMAL)); name.setTextSize(TypedValue.COMPLEX_UNIT_SP, 46); name.setIncludeFontPadding(false);
         name.setMaxLines(1); name.setAutoSizeTextTypeUniformWithConfiguration(24, 46, 1, TypedValue.COMPLEX_UNIT_SP);
         column.addView(name, new LinearLayout.LayoutParams(-1, -2));
-        TextView wallet = new TextView(context); wallet.setText("WALLET"); wallet.setContentDescription("Wallet"); wallet.setTextColor(accent(orange)); wallet.setGravity(Gravity.CENTER);
+        TextView wallet = new TextView(context); wallet.setText(I18n.t("WALLET")); wallet.setContentDescription(I18n.t("Wallet")); wallet.setTextColor(accent(orange)); wallet.setGravity(Gravity.CENTER);
         wallet.setTypeface(Typeface.MONOSPACE, Typeface.BOLD); wallet.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13); wallet.setLetterSpacing(0.6f);
         LinearLayout.LayoutParams walletLayout = new LinearLayout.LayoutParams(-1, -2); walletLayout.topMargin = Math.round(6 * dp); walletLayout.bottomMargin = Math.round(18 * dp);
         column.addView(wallet, walletLayout);

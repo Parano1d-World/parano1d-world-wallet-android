@@ -13,12 +13,13 @@ public final class DeliveryService extends Service {
     private final ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
     static boolean isRunning() { return running; }
     @Override public void onCreate() {
+        I18n.init(this);
         super.onCreate(); running = true; MainActivity.initializeDelivery(getApplicationContext());
         NotificationManager manager = getSystemService(NotificationManager.class);
-        manager.createNotificationChannel(new NotificationChannel("delivery", "Message delivery", NotificationManager.IMPORTANCE_LOW));
+        manager.createNotificationChannel(new NotificationChannel("delivery", I18n.t("Message delivery"), NotificationManager.IMPORTANCE_LOW));
         PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         PendingIntent stop = PendingIntent.getService(this, 0, new Intent(this, DeliveryService.class).setAction("stop"), PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-        Notification notification = new Notification.Builder(this, "delivery").setSmallIcon(R.drawable.ic_nearby).setContentTitle("Parano1d delivery is on").setContentText("Messages retry when a connection is available.").setContentIntent(open).setOngoing(true).addAction(new Notification.Action.Builder(null, "Stop delivery", stop).build()).build();
+        Notification notification = new Notification.Builder(this, "delivery").setSmallIcon(R.drawable.ic_nearby).setContentTitle(I18n.t("Parano1d delivery is on")).setContentText(I18n.t("Messages retry when a connection is available.")).setContentIntent(open).setOngoing(true).addAction(new Notification.Action.Builder(null, I18n.t("Stop delivery"), stop).build()).build();
         if (android.os.Build.VERSION.SDK_INT >= 34) startForeground(72, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING); else startForeground(72, notification);
         timer.scheduleWithFixedDelay(() -> MainActivity.deliveryPoll(), 1, 15, TimeUnit.SECONDS);
     }

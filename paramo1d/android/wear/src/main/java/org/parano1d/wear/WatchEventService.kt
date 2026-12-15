@@ -18,6 +18,7 @@ import org.json.JSONObject
 /** Receives phone answers, state updates, receipts and send confirmations — also while the app is closed. */
 class WatchEventService : WearableListenerService() {
     override fun onMessageReceived(event: MessageEvent) {
+        Tr.init(this)
         val body = String(event.data)
         when (event.path) {
             "/p1/rpc-result" -> PhoneLink.complete(body)
@@ -74,7 +75,7 @@ class WatchEventService : WearableListenerService() {
                 if (event.optLong("height") > 0) append(" · block ").append(event.optLong("height"))
             }
             val notification = NotificationCompat.Builder(context, RECEIPTS).setSmallIcon(R.drawable.parano1d_mark)
-                .setContentTitle(title).setContentText(text).setAutoCancel(true)
+                .setContentTitle(tr(title)).setContentText(tr(text)).setAutoCancel(true)
                 .setContentIntent(open(context, "open", "receipts", 2001)).setLocalOnly(true).build()
             runCatching { NotificationManagerCompat.from(context).notify(event.optString("key").hashCode(), notification) }
         }
@@ -87,7 +88,7 @@ class WatchEventService : WearableListenerService() {
             val code = 3000 + Math.floorMod(chat.hashCode(), 100000)
             // No message text leaves the phone outside a PIN session; the alert only names the sender.
             val notification = NotificationCompat.Builder(context, MESSAGES).setSmallIcon(R.drawable.parano1d_mark)
-                .setContentTitle(name).setContentText("New private message").setCategory(NotificationCompat.CATEGORY_MESSAGE).setAutoCancel(true)
+                .setContentTitle(name).setContentText(tr("New private message")).setCategory(NotificationCompat.CATEGORY_MESSAGE).setAutoCancel(true)
                 .setContentIntent(open(context, "chat", chat, code, name)).setLocalOnly(true).build()
             runCatching { NotificationManagerCompat.from(context).notify(code, notification) }
         }
@@ -97,7 +98,7 @@ class WatchEventService : WearableListenerService() {
             channels(context)
             val text = "${event.optString("amount")} NOID to ${event.optString("to_name").ifEmpty { event.optString("to").take(10) + "…" }}"
             val notification = NotificationCompat.Builder(context, CONFIRM).setSmallIcon(R.drawable.parano1d_mark)
-                .setContentTitle("Approve phone send?").setContentText(text).setCategory(NotificationCompat.CATEGORY_CALL)
+                .setContentTitle(tr("Approve phone send?")).setContentText(tr(text)).setCategory(NotificationCompat.CATEGORY_CALL)
                 .setPriority(NotificationCompat.PRIORITY_MAX).setAutoCancel(true).setTimeoutAfter(60_000)
                 .setContentIntent(open(context, "confirm", event.toString(), 2002)).setLocalOnly(true).build()
             runCatching { NotificationManagerCompat.from(context).notify(2002, notification) }

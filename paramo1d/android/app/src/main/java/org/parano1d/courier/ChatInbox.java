@@ -239,7 +239,7 @@ final class ChatInbox {
         Set<String> seen = new HashSet<>();
         if (list != null) for (int i = 0; i < list.length(); i++) {
             JSONObject m = list.getJSONObject(i); String id = m.optString("id");
-            if (chat.equals(m.optString("chat")) && !main.contains(id) && seen.add(id)) result.put(m);
+            if (chat.equals(m.optString("chat")) && !main.contains(id) && seen.add(id)) result.put(ChatPolicy.withoutOriginal(m));
         }
         return result;
     }

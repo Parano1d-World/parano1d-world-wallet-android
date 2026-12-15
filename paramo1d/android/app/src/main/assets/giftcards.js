@@ -58,7 +58,7 @@ const GiftCardsUI = (() => {
 
   async function secure(on) { if (secret === on) return; secret = on; try { await native('secure_screen', { on }); } catch { } }
   /** Leaving the tab, locking the app or Done: every key, code and paper secret is dropped. */
-  function forget() { made = null; paper = null; secure(false); }
+  function forget() { if (made) clearTimeout(made.timer); made = null; paper = null; secure(false); }
 
   function setup() {
     if ($('giftcards-panel')) return;
@@ -272,42 +272,85 @@ const GiftCardsUI = (() => {
     } finally { cardKey = null; }
     await secure(true); draw();
   }
+  /** 13 Dec (owner): no card picture until the card is loaded, and the picture shows what the card holds, never the
+   *  amount typed. Checks the card's own address every 10 s while this screen is open. */
+  async function checkHeld(m) {
+    if (made !== m || m.checking) return;
+    m.checking = true;
+    try {
+      const r = await native('gift_card_held', { address: m.card.address });
+      m.held = /^\d{1,20}$/.test(r.micro || '') ? r.micro : null; m.heldError = '';
+    } catch (error) { m.heldError = explainError(error.message); }
+    finally { m.checking = false; }
+    if (made === m && tab === 'giftcards') draw();
+  }
+  function watchHeld(m) {
+    clearTimeout(m.timer);
+    if (made !== m || tab !== 'giftcards' || !(m.funded || m.again) || (m.held && BigInt(m.held) > 0n) || m.heldError) return;
+    m.timer = setTimeout(() => { checkHeld(m).finally(() => watchHeld(m)); }, m.held === undefined ? 0 : (window.testHeldPoll || 10000));
+  }
+  /** Parano1d mode and the other no-explorer settings: check the card on this phone's own verified chain instead. */
+  async function checkHeldHere(m) {
+    const { key } = await native('gift_card_reclaim', { index: m.card.index, root: m.card.root, address: m.card.address, purpose: 'share' });
+    let cardKey = key;
+    try { const checked = await native('gift_check', { gift_key: cardKey }); m.held = String(checked.balance_micronoid || '0'); m.heldError = ''; }
+    finally { cardKey = null; }
+    if (made === m) draw();
+  }
   function madeCard() {
-    const m = made, oneStep = !!m.card.one_step, amount = GiftThemes.plain(m.card.micro);
+    const m = made, oneStep = !!m.card.one_step, typed = GiftThemes.plain(m.card.micro);
+    const heldMicro = m.held && BigInt(m.held) > 0n ? m.held : null;
+    // What the picture, messages and print use: the held amount, and no dollar estimate unless it is exactly what was typed.
+    const shown = heldMicro ? { ...m.card, micro: heldMicro, usd_cents: heldMicro === m.card.micro ? m.card.usd_cents : 0 } : null;
+    const amount = heldMicro ? GiftThemes.plain(heldMicro) : typed;
+    watchHeld(m);
     const grouped = oneStep ? '' : GiftCardV2.formatCode(GiftCardV2.normalizeCode(m.code));
     const lockables = [];
-    const ready = () => m.saved && m.funded;
+    const ready = () => m.saved && !!shown;
     const lockable = (node) => { node.disabled = !ready(); lockables.push(node); return node; };
     const saved = element('input', { type: 'checkbox', id: 'gc-saved' }); saved.checked = m.saved;
     saved.addEventListener('change', () => { m.saved = saved.checked; lockables.forEach(n => { n.disabled = !ready(); }); });
     const note = element('p', { class: 'card-note', id: 'gc-copied' });
     const email = field('Their email (optional)', { placeholder: 'name@example.com' }); email.input.type = 'email'; email.input.id = 'gc-email'; email.input.autocapitalize = 'off'; email.input.spellcheck = false;
     const phone = field('Their mobile number (optional)', { placeholder: '+1 555 010 0000' }); phone.input.type = 'tel'; phone.input.id = 'gc-phone';
+    email.input.value = m.email || ''; phone.input.value = m.phone || ''; // kept while the screen redraws for the balance check
+    email.input.addEventListener('input', () => { m.email = email.input.value; }); phone.input.addEventListener('input', () => { m.phone = phone.input.value; });
     const codeBox = oneStep ? '' : element('div', { class: 'card gc-code-send', id: 'gc-code-send', hidden: !m.sent },
       element('p', { class: 'card-note', text: 'Now send the claim code a different way, or tell them in person.' }),
       element('div', { class: 'charge-actions' },
-        element('button', { class: 'outline-button', id: 'gc-text-code', text: 'Text the claim code', onclick: () => run(null, () => native('gift_compose', { kind: 'sms', to: GiftThemes.phone(phone.input.value), body: GiftThemes.codeText(m.card, grouped) })) }),
+        element('button', { class: 'outline-button', id: 'gc-text-code', text: 'Text the claim code', onclick: () => run(null, () => native('gift_compose', { kind: 'sms', to: GiftThemes.phone(phone.input.value), body: GiftThemes.codeText(shown || m.card, grouped) })) }),
         element('button', { class: 'outline-button', id: 'gc-copy-code', text: 'Copy code', onclick: () => run(null, async () => { await native('copy', { text: grouped }); note.textContent = 'Claim code copied for 2 minutes. Send it a different way from the card.'; }) })));
     const sent = () => { m.sent = true; if (codeBox) codeBox.hidden = false; note.textContent = oneStep ? '' : 'After sending the card, send the claim code a different way.'; };
     const actions = element('div', { class: 'charge-actions' },
       lockable(element('button', { class: 'outline-button', id: 'gc-email-send', text: 'Email', onclick: () => run(null, async () => {
-        await native('gift_compose', { kind: 'email', to: GiftThemes.validEmail(email.input.value) ? email.input.value.trim() : '', subject: GiftThemes.subject(m.card), body: GiftThemes.email(m.card, m.link, appStore) }); sent(); }) })),
+        await native('gift_compose', { kind: 'email', to: GiftThemes.validEmail(email.input.value) ? email.input.value.trim() : '', subject: GiftThemes.subject(shown), body: GiftThemes.email(shown, m.link, appStore) }); sent(); }) })),
       lockable(element('button', { class: 'outline-button', id: 'gc-text', text: 'Text', onclick: () => run(null, async () => {
-        await native('gift_compose', { kind: 'sms', to: GiftThemes.phone(phone.input.value), body: GiftThemes.text(m.card, m.link, appStore) }); sent(); }) })),
+        await native('gift_compose', { kind: 'sms', to: GiftThemes.phone(phone.input.value), body: GiftThemes.text(shown, m.link, appStore) }); sent(); }) })),
       lockable(element('button', { class: 'outline-button', id: 'gc-share', text: 'Share…', onclick: () => run(null, async () => {
         // iOS 226: the card front picture plus the message. Falls back to the message alone if the picture can't be made.
-        let png = ''; try { png = await facePng(m); } catch { }
-        const msg = { text: GiftThemes.text(m.card, m.link, appStore), subject: GiftThemes.subject(m.card) };
+        let png = ''; try { png = await facePng({ ...m, card: shown }); } catch { }
+        const msg = { text: GiftThemes.text(shown, m.link, appStore), subject: GiftThemes.subject(shown) };
         if (/^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(png)) await native('gift_share_image', { ...msg, png_base64: png.slice(22) }); else await native('share', msg);
         sent(); }) })),
-      lockable(element('button', { class: 'outline-button', id: 'gc-print', text: 'Print card', onclick: () => run(null, async () => { await native('print_html', { html: await cardPrintHtml(m), name: 'Parano1d gift card' }); sent(); }) })));
-    const funding = m.funded
-      ? element('div', { class: 'card gc-fund-state', id: 'gc-fund-state' }, element('span', { class: 'eyebrow mint', text: 'FUNDED · CONFIRMING' }),
-          element('p', { class: 'card-note', text: `${amount} NOID is on its way to the card. It can be claimed once the payment confirms.` }))
+      lockable(element('button', { class: 'outline-button', id: 'gc-print', text: 'Print card', onclick: () => run(null, async () => { await native('print_html', { html: await cardPrintHtml({ ...m, card: shown }), name: 'Parano1d gift card' }); sent(); }) })));
+    const funding = heldMicro
+      ? element('div', { class: 'card gc-fund-state', id: 'gc-fund-state' }, element('span', { class: 'eyebrow mint', text: 'LOADED' }),
+          element('p', { class: 'card-note', id: 'gc-held-note', text: `The card holds ${amount} NOID.` }),
+          heldMicro !== m.card.micro ? element('p', { class: 'card-note orange', id: 'gc-held-differs', text: `This card holds ${amount} NOID, not the ${typed} NOID you entered. The card shows ${amount} NOID.` }) : '')
+      : m.funded || m.again
+      ? element('div', { class: 'card gc-fund-state', id: 'gc-fund-state' }, element('span', { class: 'eyebrow mint', text: m.again ? 'CHECKING THE CARD' : 'FUNDED · CONFIRMING' }),
+          element('p', { class: 'card-note', text: m.again ? 'Checking what the card holds…' : 'Waiting for the funding to confirm…' }),
+          m.held === '0' ? element('p', { class: 'card-note orange', id: 'gc-held-empty', text: m.again ? 'No NOID on this card.' : 'No NOID on this card yet.' }) : '',
+          m.heldError ? element('p', { class: 'card-note orange', id: 'gc-held-error', text: m.heldError }) : '',
+          m.heldError ? element('button', { class: 'outline-button', id: 'gc-check-here', text: 'Check the card on this phone', onclick: () => run(null, () => checkHeldHere(m)) }) : '')
       : element('div', { class: 'card gc-fund-state', id: 'gc-fund-state' }, element('span', { class: 'eyebrow orange', text: 'NOT FUNDED YET' }),
           element('p', { class: 'card-note', text: 'Nothing was sent from your wallet. Fund the card before you send it.' }),
           element('button', { class: 'primary-button', id: 'gc-fund', text: `Fund ${amount} NOID ↗`, onclick: () => run(null, () => fundCard(m.card)) }));
-    const face = element('div', { class: 'gc-preview' }, GiftThemes.face({ design: m.card.design, amount, to: m.card.to, from: m.card.from, message: m.card.message, address: m.card.address }));
+    const face = shown
+      ? element('div', { class: 'gc-preview' }, GiftThemes.face({ design: m.card.design, amount, to: m.card.to, from: m.card.from, message: m.card.message, address: m.card.address }))
+      : element('div', { class: 'gc-preview gc-pending-wrap' },
+          element('div', { class: 'gc-face gc-face-blank', id: 'gc-face-pending', role: 'img', 'aria-label': 'Blank gift card' }, element('span', { class: 'gc-blank-spinner', 'aria-hidden': 'true' })),
+          element('p', { class: 'card-note', id: 'gc-pending-note', text: 'Waiting for the NOID to reach the card. The card, and the options to send or print it, appear once it’s loaded.' }));
     const first = oneStep
       ? element('div', { class: 'card gc-code-box' },
           element('p', { class: 'mining-note orange', id: 'gc-one-step-note', text: 'One-step: the link opens the card, no code. Anyone who sees the link or its QR can claim it first. Not claimed? Take it back under Your cards.' }))
@@ -318,11 +361,13 @@ const GiftCardsUI = (() => {
           element('p', { class: 'card-note', text: 'Not claimed? Take it back any time under Your cards.' }));
     return element('div', { class: 'gc-section' },
       face, funding, first,
-      element('span', { class: 'eyebrow', text: 'SEND OR PRINT' }), email.label, phone.label,
-      element('p', { class: 'card-note', text: 'Used only to fill in your own email or messages app. Not saved and not sent to Parano1d World.' }),
-      actions, codeBox, note,
-      element('button', { class: 'text-button', id: 'gc-balance-link', text: 'Share the balance-only link', onclick: () => run(null, () => native('share', { text: balanceLink(m.card.address) })) }),
-      element('p', { class: 'card-note', text: oneStep ? 'Send the link only to the person it’s for. Sending unlocks once the card is funded.' : 'Send and print unlock once the card is funded and you confirm you saved the code. Never put the link and the code in the same message.' }),
+      // 13 Dec (owner): the send and print options appear only once the card is loaded (hidden, not just turned off).
+      shown ? element('div', { class: 'gc-send', id: 'gc-send' },
+        element('span', { class: 'eyebrow', text: 'SEND OR PRINT' }), email.label, phone.label,
+        element('p', { class: 'card-note', text: 'Used only to fill in your own email or messages app. Not saved and not sent to Parano1d World.' }),
+        actions, codeBox, note,
+        element('button', { class: 'text-button', id: 'gc-balance-link', text: 'Share the balance-only link', onclick: () => run(null, () => native('share', { text: balanceLink(m.card.address) })) })) : '',
+      element('p', { class: 'card-note', text: oneStep ? 'Send the link only to the person it’s for. Sending unlocks once the NOID is on the card.' : 'Send and print unlock once the NOID is on the card and you confirm you saved the code. Never put the link and the code in the same message.' }),
       element('div', { class: 'card' }, element('span', { class: 'eyebrow', text: 'CARD ADDRESS' }), highlightedAddress(m.card.address)),
       element('button', { class: 'text-button', id: 'gc-another', text: 'Make another card', onclick: () => { forget(); draw(); } }));
   }
@@ -420,12 +465,12 @@ const GiftCardsUI = (() => {
     });
   }
   // iOS 50/246 #58: the printed card has a fixed width and height (about 5.4 × 3.4 in), so the page can't shrink it.
-  const PRINT_STYLE = 'body{margin:0;font-family:sans-serif;color:#000}.sheet{width:7.5in;height:10in;display:flex;flex-direction:column;margin:.5in auto}.half{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;text-align:center}.inside{transform:rotate(180deg)}.fold{border-top:1px dashed #555;font-size:8pt;text-align:center;padding:3px}.qr svg{width:130px;height:130px}.qr.small svg{width:70px;height:70px}.code{font:bold 18pt monospace;border:2px solid #000;border-radius:8px;padding:8px 14px}.key{font:600 10pt monospace;border:2px solid #000;border-radius:8px;padding:8px;max-width:5in;word-break:break-all}.face{position:relative;flex:none;width:5.4in;height:3.4in;min-width:5.4in;min-height:3.4in;border-radius:18px;overflow:hidden;box-sizing:border-box;text-align:left;border:1.5px solid #999;-webkit-print-color-adjust:exact;print-color-adjust:exact}.face img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}.face .txt{position:relative;height:100%;box-sizing:border-box;padding:18px 22px;display:flex;flex-direction:column;justify-content:space-between;max-width:62%;color:#fff;text-shadow:0 1px 2px rgba(0,0,0,.5)}.face.dark .txt{color:#1d1406;text-shadow:none}.head{font:900 16pt sans-serif}.amt{font:900 34pt sans-serif}.small{font-size:9pt}.tiny{font-size:7.5pt}';
+  const PRINT_STYLE = 'body{margin:0;font-family:sans-serif;color:#000}.sheet{width:7.5in;height:10in;display:flex;flex-direction:column;margin:.5in auto}.half{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;text-align:center}.inside{transform:rotate(180deg)}.fold{border-top:1px dashed #555;font-size:8pt;text-align:center;padding:3px}.qr svg{width:130px;height:130px}.qr.small svg{width:70px;height:70px}.code{font:bold 18pt monospace;border:2px solid #000;border-radius:8px;padding:8px 14px}.key{font:600 10pt monospace;border:2px solid #000;border-radius:8px;padding:8px;max-width:5in;word-break:break-all}.face{position:relative;flex:none;width:5.4in;height:3.4in;min-width:5.4in;min-height:3.4in;border-radius:18px;overflow:hidden;box-sizing:border-box;text-align:left;border:1.5px solid #999;-webkit-print-color-adjust:exact;print-color-adjust:exact}.face img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}.face .txt{position:relative;height:100%;box-sizing:border-box;padding:18px 22px;display:flex;flex-direction:column;justify-content:space-between;max-width:62%;color:#fff;text-shadow:0 1px 2px rgba(0,0,0,.5)}.face.dark .txt{color:#1d1406;text-shadow:none}.head{font:900 16pt sans-serif}.amt{font:900 34pt sans-serif}.amt.long{font-size:26pt}.amt.xlong{font-size:18pt}.small{font-size:9pt}.tiny{font-size:7.5pt}';
   async function cardPrintHtml(m) {
     const t = GiftThemes.theme(m.card.design), amount = escapeHtml(GiftThemes.plain(m.card.micro)), art = await themeDataUrl(t.key);
     return `<!doctype html><html><head><meta charset="utf-8"><style>${PRINT_STYLE}</style></head><body><div class="sheet">
       <div class="half"><div class="face${t.dark ? ' dark' : ''}">${/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(art) ? `<img src="${art}" alt="">` : ''}<div class="txt"><div><b>PARANO1D</b> · GIFT CARD</div>
-        ${t.heading ? `<div class="head">${escapeHtml(t.heading)}</div>` : ''}<div class="amt">${amount} <span class="small">NOID</span></div>
+        ${t.heading ? `<div class="head">${escapeHtml(t.heading)}</div>` : ''}<div class="amt${amount.length > 13 ? ' xlong' : amount.length > 9 ? ' long' : ''}">${amount} <span class="small">NOID</span></div>
         <div>${m.card.to ? `<div><b>For ${escapeHtml(m.card.to)}</b></div>` : ''}${m.card.message ? `<div class="small">${escapeHtml(m.card.message)}</div>` : ''}${m.card.from ? `<div class="small"><b>From ${escapeHtml(m.card.from)}</b></div>` : ''}</div><div class="tiny">parano1dworld.com</div></div></div>
         <div style="display:flex;gap:10px;align-items:center"><div class="qr small">${qrSvg(balanceLink(m.card.address), 3)}</div><div class="small">Scan to check the balance</div></div></div>
       <div class="fold">fold here · claim QR inside</div>

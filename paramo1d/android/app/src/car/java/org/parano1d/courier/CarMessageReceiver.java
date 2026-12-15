@@ -10,6 +10,7 @@ import androidx.core.app.RemoteInput;
 public final class CarMessageReceiver extends BroadcastReceiver {
     static final String REPLY = "org.parano1d.courier.CAR_REPLY", READ = "org.parano1d.courier.CAR_READ";
     @Override public void onReceive(Context context, Intent intent) {
+        I18n.init(context);
         String chat = intent.getStringExtra("chat"); int id = intent.getIntExtra("notification", 0);
         if (chat == null || !chat.matches("d:[0-9a-f]{64}")) return;
         if (READ.equals(intent.getAction())) { MainActivity.carMarkRead(context, chat, id); return; }

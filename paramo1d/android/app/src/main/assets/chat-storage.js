@@ -48,6 +48,22 @@ window.ChatStorageUI = (() => {
     if (stats.full || state.storage_full) body.append(element('section', { class: 'storage-warning', role: 'status' }, element('strong', { text: 'Storage is full' }), element('p', { text: 'Choose chats to clear so new messages can arrive.' })));
     else body.append(element('p', { text: 'Choose the chats to clear on this phone.' }));
     body.append(element('p', { class: 'storage-usage', text: `${Number(stats.messages).toLocaleString()} / ${Number(stats.message_limit).toLocaleString()} messages · ${size(stats.used_bytes)} used` }));
+    // Languages downloaded for on-phone translation (11 Dec): how much room they take, and a way to remove them.
+    const languages = element('p', { class: 'storage-usage', id: 'storage-languages' }); languages.hidden = true; body.append(languages);
+    const paintLanguages = installed => {
+      const sets = Object.values(installed || {});
+      const bytes = sets.reduce((sum, set) => sum + Object.values(set || {}).reduce((n, file) => n + (Number(file?.size) || 0), 0), 0);
+      languages.hidden = !sets.length;
+      if (!sets.length) { languages.replaceChildren(); return; }
+      const remove = element('button', { class: 'text-button', id: 'storage-languages-remove', text: 'Remove', onclick: () => run(remove, async () => {
+        const done = await native('translate_remove', {});
+        window.LocalTranslate?.reset();
+        paintLanguages(done.installed);
+        toast('Translation languages removed. They download again when you next translate.');
+      }) });
+      languages.replaceChildren(`Translation languages on this phone: ${size(bytes)} `, remove);
+    };
+    native('translate_languages', {}).then(found => { if (current === view) paintLanguages(found.installed); }).catch(() => { });
     const rows = stats.chats || [], eligible = rows.filter(row => row.clearable > 0);
     const controls = element('div', { class: 'storage-controls' });
     const all = element('button', { class: 'text-button', text: 'Select all', onclick: () => {

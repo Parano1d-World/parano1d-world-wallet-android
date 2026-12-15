@@ -7,7 +7,7 @@
 window.ChatRequests = (() => {
   function senders() { return state?.requests || []; }
   function plural(n, word) { return `${n} ${word}${n === 1 ? '' : 's'}`; }
-  function when(ms) { return `${new Date(ms).toLocaleDateString('en', { day: 'numeric', month: 'short' })} ${time(ms)}`; }
+  function when(ms) { return `${new Date(ms).toLocaleDateString((window.P1WI18N?.lang || 'en'), { day: 'numeric', month: 'short' })} ${time(ms)}`; }
   function close() { if ($('modal').open) $('modal').close(); }
 
   /** A quiet row at the top of Chats: "Message requests (n)", n = number of senders. */

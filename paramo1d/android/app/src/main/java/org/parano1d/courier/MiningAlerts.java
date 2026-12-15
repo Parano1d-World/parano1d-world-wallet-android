@@ -191,13 +191,13 @@ final class MiningAlerts {
     private static void post(Context context, String id, String title, String body) {
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         if (manager == null || !manager.areNotificationsEnabled()) return;
-        manager.createNotificationChannel(new NotificationChannel(CHANNEL, "Mining alerts", NotificationManager.IMPORTANCE_DEFAULT));
+        manager.createNotificationChannel(new NotificationChannel(CHANNEL, I18n.t("Mining alerts"), NotificationManager.IMPORTANCE_DEFAULT));
         Intent intent = new Intent(context, MainActivity.class).putExtra("open_mining", true)
             .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         PendingIntent open = PendingIntent.getActivity(context, 8, intent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         manager.notify(Math.floorMod(id.hashCode(), 1_000_000) + 3_000_000, new Notification.Builder(context, CHANNEL)
-            .setSmallIcon(R.drawable.ic_message).setContentTitle(title).setContentText(body)
-            .setStyle(new Notification.BigTextStyle().bigText(body)).setContentIntent(open).setAutoCancel(true)
+            .setSmallIcon(R.drawable.ic_message).setContentTitle(I18n.t(title)).setContentText(I18n.t(body))
+            .setStyle(new Notification.BigTextStyle().bigText(I18n.t(body))).setContentIntent(open).setAutoCancel(true)
             .setLocalOnly(true).build());
     }
 

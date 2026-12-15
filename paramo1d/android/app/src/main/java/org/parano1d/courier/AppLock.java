@@ -89,8 +89,8 @@ final class AppLock {
         try {
             if (Build.VERSION.SDK_INT >= 29) {
                 BiometricPrompt.Builder builder = new BiometricPrompt.Builder(activity)
-                    .setTitle(promptTitle)
-                    .setSubtitle(promptSubtitle);
+                    .setTitle(I18n.t(promptTitle))
+                    .setSubtitle(I18n.t(promptSubtitle));
                 if (Build.VERSION.SDK_INT >= 30) builder.setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG | BiometricManager.Authenticators.DEVICE_CREDENTIAL);
                 else builder.setDeviceCredentialAllowed(true);
                 signal = new CancellationSignal();

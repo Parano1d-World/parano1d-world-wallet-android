@@ -26,6 +26,22 @@ final class SiteRequests {
 
     static String action(Object raw) { return raw instanceof JSONObject ? ((JSONObject) raw).optString("action", "") : ""; }
 
+    /**
+     * ONE staking (13 Dec): a site's lock request, exactly {action:"lock_token", asset_id, units, unlock_height} and nothing
+     * else (the website's connect-rules lock_token shape). The lock stays at this wallet's own address; there is no recipient.
+     */
+    static JSONObject cleanLock(Object raw) throws Exception {
+        if (!(raw instanceof JSONObject)) return null;
+        JSONObject r = (JSONObject) raw;
+        if (!"lock_token".equals(r.optString("action", "")) || r.length() != 4) return null;
+        for (Iterator<String> keys = r.keys(); keys.hasNext(); ) if (!java.util.Arrays.asList("action", "asset_id", "units", "unlock_height").contains(keys.next())) return null;
+        Object asset = r.opt("asset_id"), units = r.opt("units"), height = r.opt("unlock_height");
+        if (!h64(asset) || !(units instanceof String) || !uint(units)) return null;
+        String h = height instanceof String ? null : digits(height);
+        if (h == null || !h.matches("[1-9][0-9]{0,15}") || Long.parseLong(h) > 9007199254740991L) return null;
+        return new JSONObject().put("action", "lock_token").put("asset_id", asset).put("units", units).put("unlock_height", Long.parseLong(h));
+    }
+
     /** A clean copy of a transfer request, or null if it isn't exactly one of the allowed shapes. */
     static JSONObject clean(Object raw) throws Exception {
         if (!(raw instanceof JSONObject)) return null;

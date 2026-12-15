@@ -1,0 +1,78 @@
+/* Social (13 Dec 2026): the $NOID feed screen and the optional extra tab. */
+#social-panel{max-width:850px;margin:auto;padding:36px 30px 90px;overflow:auto;max-height:100%}
+.social-page{display:flex;flex-direction:column;gap:12px}
+.social-head h2{font:700 28px var(--mono);letter-spacing:-1px;margin:6px 0 4px}
+.social-sample{display:inline-block;margin:6px 0;padding:3px 8px;border:1px solid #c26a00;color:#c26a00;border-radius:10px;font:10px var(--mono)}
+.social-windows{display:flex;gap:6px;margin-top:12px}
+.social-windows button{flex:1;padding:8px 4px;border:1px solid var(--line);border-radius:var(--radius-md);font:12px var(--mono);background:var(--surface)}
+.social-windows button.active{background:var(--ink);color:var(--paper);border-color:var(--ink)}
+.social-totals{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;text-align:center}
+.social-stat strong{display:block;font:700 18px var(--mono)}
+.social-stat span{display:block;font:10px var(--mono);color:var(--muted);margin-top:3px}
+.social-stat small{display:block;font:10px var(--mono);margin-top:2px;min-height:12px}
+.social-account{margin-top:6px;font:13px var(--mono)}
+.social-post{display:flex;flex-direction:column;gap:8px}
+.social-post-head{display:flex;flex-wrap:wrap;gap:6px;align-items:baseline;font-size:13px}
+.social-when{margin-left:auto;font-size:11px}
+.social-text{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.55;font-size:14px}
+.social-counts{display:flex;flex-wrap:wrap;gap:12px;font:11px var(--mono)}
+.social-actions{display:flex;flex-wrap:wrap;gap:4px 16px}
+.social-actions .text-button{padding:6px 0}
+.social-voices{display:flex;flex-direction:column;gap:12px}
+.social-voice{border-bottom:1px solid var(--line);padding-bottom:10px}
+.social-voice:last-child{border-bottom:0;padding-bottom:0}
+.social-voice-head{display:flex;align-items:center;gap:8px}
+.social-voice-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px}
+.social-rank{font:700 12px var(--mono);width:22px;color:var(--muted)}
+.social-voice-head .icon-button{width:32px;height:32px}
+.social-heat{display:flex;gap:2px;margin-top:6px}
+.social-heat i{flex:1;height:8px;border-radius:2px;background:var(--line)}
+.social-heat i.on{background:var(--green)}
+.social-chart{width:100%;height:auto;display:block}
+.social-chart rect{fill:var(--green)}
+.social-chart-axis{display:flex;justify-content:space-between;font:10px var(--mono);margin-top:4px}
+.text-button.inline{padding:0}
+/* Narrow screens with five or six tabs: smaller labels so none is cut off. */
+.mobile-tabs[data-count="6"] button,.mobile-tabs[data-count="7"] button{font-size:8.5px;margin:0 1px;letter-spacing:-.2px}
+@media(max-width:380px){.mobile-tabs[data-count="5"] button{font-size:9px}.mobile-tabs[data-count="6"] button,.mobile-tabs[data-count="7"] button{font-size:8px}}
+@media(max-width:760px){#social-panel{padding:22px 16px 100px}.social-head h2{font-size:24px}}
+#social-panel .card{padding:14px;border:1px solid var(--line);border-radius:16px;background:var(--surface)}
+.settings-subhead{padding:12px 16px 4px}
+/* Stake history cards (14 Dec, as iOS 98/295). */
+.stake-row{align-items:flex-start}.stake-main{flex:1;min-width:0}
+.stake-icon{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;border-radius:50%;border:1px solid var(--line);background:var(--surface);flex-shrink:0}
+.stake-bar{height:6px;border-radius:3px;background:var(--line);margin-top:8px;overflow:hidden}.stake-bar i{display:block;height:100%;background:var(--green)}
+.stake-card{border:1px solid var(--line);border-radius:16px;padding:14px;background:var(--surface);margin-bottom:8px}
+.stake-head{display:flex;align-items:center;gap:10px;font-size:16px}.stake-blocks{display:flex;justify-content:space-between;font:11px var(--mono);margin-top:10px;color:var(--muted)}
+/* Compact history (14 Dec, as iOS 99). */
+.history-filters{display:flex;gap:6px;overflow-x:auto;margin:-6px 0 10px;padding-bottom:2px}
+.history-chip{flex:none;padding:7px 12px;border:1px solid var(--line);border-radius:16px;font:12px var(--mono);background:var(--surface)}
+.history-chip.active{background:var(--ink);color:var(--paper);border-color:var(--ink)}
+.history-day{font:600 11px var(--mono);letter-spacing:.5px;color:var(--muted);text-transform:uppercase;margin:14px 0 2px}
+.compact-row{width:100%;display:flex;align-items:center;gap:12px;text-align:left;padding:11px 0}
+.compact-row .history-icon{width:32px;height:32px;border-radius:50%;border:1px solid var(--line);display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;background:var(--surface)}
+.compact-main{flex:1;min-width:0}.compact-main strong{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.compact-main small{margin-top:3px}
+.compact-side{display:flex;flex-direction:column;align-items:flex-end;gap:4px;flex-shrink:0}
+.compact-amount{font:600 13px var(--mono);white-space:nowrap}.compact-amount.amount-in{color:#0a8a43}
+/* Send / receive tile (14 Dec, iOS 101). */
+.tx-tile{display:flex;align-items:center;gap:14px;border:1px solid var(--line);border-radius:16px;padding:14px;background:var(--surface);margin-bottom:8px}
+.tx-tile small{display:block;font:11px var(--mono);color:var(--muted)}.tx-tile strong{display:block;font:700 20px var(--mono);margin-top:3px}
+.tx-coin{position:relative;width:40px;height:40px;border-radius:50%;background:var(--green);border:1px solid var(--ink);display:inline-flex;align-items:center;justify-content:center;flex-shrink:0}
+.tx-coin b{font:700 16px var(--mono);color:var(--ink)}
+.tx-coin i{position:absolute;right:-4px;bottom:-4px;width:20px;height:20px;border-radius:50%;background:var(--paper);border:1px solid var(--line);display:inline-flex;align-items:center;justify-content:center}
+.tx-coin i .icon{width:12px;height:12px}
+.stake-amount strong{font-size:15px}
+/* 15 Dec: token rows never run into each other (narrow phones, large text). */
+.token-row>span:nth-child(2){min-width:0;overflow:hidden}
+.token-row>span:nth-child(2) strong,.token-row>span:nth-child(2) small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.token-row .asset-amount{max-width:58%;min-width:0;text-align:right;flex-shrink:1}
+.token-row .asset-amount small{display:block;overflow-wrap:anywhere}
+/* 15 Dec: NOID | USD switch on the Send amount. */
+.send-amount-row{display:flex;align-items:flex-end;gap:10px}.send-amount-row>label{flex:1;min-width:0}
+.send-unit-switch{display:inline-flex;border:1px solid var(--line);border-radius:14px;overflow:hidden;flex-shrink:0;margin-bottom:6px}
+.unit-chip{padding:6px 10px;font:600 11px var(--mono);background:var(--surface)}
+.unit-chip.active{background:var(--ink);color:var(--paper)}
+.send-usd-line{display:block;margin-top:4px}
+.staked-section{margin:10px 0;border:1px solid var(--line);border-radius:14px;padding:10px 12px;background:var(--surface)}
+.staked-row{padding:6px 0;border-top:1px solid var(--line)}.staked-row:first-of-type{border-top:0}

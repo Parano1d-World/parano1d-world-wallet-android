@@ -37,6 +37,7 @@ public final class MiningAlertJob extends JobService {
     }
 
     @Override public boolean onStartJob(JobParameters params) {
+        I18n.init(this);
         Context context = getApplicationContext();
         if (!MiningAlerts.anyOn(context) || MiningAlerts.backgroundBlocked(context) || Mining.list(context).length() == 0) {
             schedule(context, false); return false;

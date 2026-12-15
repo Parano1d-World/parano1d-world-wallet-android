@@ -34,6 +34,10 @@ final class WalletLink {
     private WalletLink() {}
     static final String VERSION = "p1wc1";
     static final String LINK_BASE = "https://parano1dworld.com/walletlink#";
+    /** One-tap host (iOS 82/279, 9 Dec): a link to another host leaves the browser, so the same phone opens the app. */
+    static final String GO_LINK_BASE = "https://go.parano1dworld.com/walletlink#";
+    static final String[] LINK_HOSTS = {"parano1dworld.com", "go.parano1dworld.com"};
+    static boolean linkHost(String host) { for (String h : LINK_HOSTS) if (h.equals(host)) return true; return false; }
     static final String RELAY = "https://parano1dworld.com/api/wallet-link/";
     static final String CLIENT = "parano1d-wallet-android";
     static final int MAX_PLAIN = 32 * 1024, MAX_BOX = 48 * 1024;
@@ -53,7 +57,12 @@ final class WalletLink {
     static String b64u(byte[] data) { return Base64.getUrlEncoder().withoutPadding().encodeToString(data); }
     static byte[] unb64u(String text) {
         if (text == null || !TOKEN.matcher(text).matches()) return null;
-        try { return Base64.getUrlDecoder().decode(text); } catch (IllegalArgumentException bad) { return null; }
+        try {
+            byte[] data = Base64.getUrlDecoder().decode(text);
+            // One spelling only: Java's decoder ignores spare bits in the last character, so "…A" and "…B" could
+            // name the same bytes. Anything that doesn't encode back to itself is refused (11 Dec fuzz finding).
+            return b64u(data).equals(text) ? data : null;
+        } catch (IllegalArgumentException bad) { return null; }
     }
 
     /** The full link, or the bare "p1wc1.<sid>.<sitePub>" from a QR code. Anything else is refused (null). */
@@ -61,7 +70,7 @@ final class WalletLink {
         if (text == null) return null;
         String t = text.trim();
         if (t.length() > 300) return null;
-        String payload = t.startsWith(LINK_BASE) ? t.substring(LINK_BASE.length()) : t;
+        String payload = t.startsWith(LINK_BASE) ? t.substring(LINK_BASE.length()) : t.startsWith(GO_LINK_BASE) ? t.substring(GO_LINK_BASE.length()) : t;
         String[] parts = payload.split("\\.", -1);
         if (parts.length != 3 || !parts[0].equals(VERSION) || parts[1].length() != 22 || parts[2].length() != 87) return null;
         byte[] sid = unb64u(parts[1]), pub = unb64u(parts[2]);
@@ -215,7 +224,8 @@ final class WalletLink {
     static byte[] open(byte[] key, String sid, String dir, String box, long seen, long[] counter) throws Exception {
         if (box == null || box.length() > MAX_BOX) throw new Exception("bad message");
         int dot = box.indexOf('.');
-        if (dot < 1 || dot > 16 || box.charAt(0) == '0') throw new Exception("bad message");
+        // The counter is plain digits with no sign or leading zero ("+1" must not read as 1).
+        if (dot < 1 || dot > 16 || !box.substring(0, dot).matches("[1-9][0-9]{0,15}")) throw new Exception("bad message");
         long n; try { n = Long.parseLong(box.substring(0, dot)); } catch (NumberFormatException e) { throw new Exception("bad message"); }
         byte[] raw = unb64u(box.substring(dot + 1));
         if (n <= seen || raw == null || raw.length <= 16) throw new Exception("replayed or bad message");

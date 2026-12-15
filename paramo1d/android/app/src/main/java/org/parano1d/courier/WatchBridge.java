@@ -595,14 +595,14 @@ final class WatchBridge {
     /** "Continue on phone": a notification that opens the conversation with this contact. */
     static void postHandoff(Context c, String contactId, String amount, String reason) {
         NotificationManager manager = c.getSystemService(NotificationManager.class);
-        if (manager.getNotificationChannel("watch") == null) manager.createNotificationChannel(new NotificationChannel("watch", "Watch hand-off", NotificationManager.IMPORTANCE_HIGH));
+        if (manager.getNotificationChannel("watch") == null) manager.createNotificationChannel(new NotificationChannel("watch", I18n.t("Watch hand-off"), NotificationManager.IMPORTANCE_HIGH));
         Intent open = new Intent(c, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         if (contactId != null && contactId.matches("[0-9a-f]{64}")) open.putExtra("open_chat", "d:" + contactId);
         if (amount != null && amount.matches("\\d+(\\.\\d{1,6})?")) open.putExtra("send_amount", amount); // opens Send NOID prefilled
         PendingIntent intent = PendingIntent.getActivity(c, 7101, open, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         String text = (amount == null || amount.isEmpty() ? "" : amount + " NOID · ") + reason;
         manager.notify(7101, new android.app.Notification.Builder(c, "watch").setSmallIcon(R.drawable.ic_message)
-            .setContentTitle("Finish payment on phone").setContentText(text).setStyle(new android.app.Notification.BigTextStyle().bigText(text))
+            .setContentTitle(I18n.t("Finish payment on phone")).setContentText(I18n.t(text)).setStyle(new android.app.Notification.BigTextStyle().bigText(I18n.t(text)))
             .setContentIntent(intent).setAutoCancel(true).setLocalOnly(true).build());
     }
 

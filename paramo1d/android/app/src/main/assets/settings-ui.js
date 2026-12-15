@@ -58,7 +58,8 @@ function openSettingsPage(page) {
   settingsPage = page;
   const pages = { hidden: settingsHiddenAssets, home: settingsHome, wallet: settingsWallet, autolock: settingsAutoLock, accounts: () => settingsAccounts(false), accountsmanage: () => settingsAccounts(true), chat: settingsChat, nearby: settingsNearby, notifications: settingsNotifications, miningalerts: settingsMiningAlerts, voice: settingsVoice, nfts: settingsNfts, network: settingsNetwork, appearance: settingsAppearance, about: settingsAbout,
     security: settingsSecurity, privacynet: settingsPrivacyNetwork, look: settingsLook, privacy: settingsPrivacy, passphrase: settingsPassphrase, meshrefresh: settingsMeshRefresh,
-    ...(window.WalletLinkUI ? { walletlink: () => window.WalletLinkUI.page() } : {}) };
+    ...(window.WalletLinkUI ? { walletlink: () => window.WalletLinkUI.page() } : {}),
+    ...(typeof ExtraTab !== 'undefined' ? { extratab: () => ExtraTab.page() } : {}) };
   const [title, nodes, after] = (pages[page] || settingsHome)();
   const scroll = $('modal-content').scrollTop;
   const same = $('modal').open && $('modal').dataset.page === page;
@@ -94,6 +95,7 @@ function settingsHome() {
       settingsRow({ icon: 'globe', title: 'Privacy and network', id: 'settings-privacynet', detail: 'Privacy level, My VPN, offline, node', onclick: () => openSettingsPage('privacynet') }),
       settingsRow({ icon: 'wallet', title: 'Wallet', id: 'settings-wallet', detail: 'Accounts, send, watch, alerts, NFTs', onclick: () => openSettingsPage('wallet') }),
       state.watch_only ? '' : settingsRow({ icon: 'chat', title: 'Chat', id: 'settings-chat', detail: 'Requests, delivery, nearby, avatar', onclick: () => openSettingsPage('chat') }),
+      settingsRow({ icon: 'phone', title: 'Move or sync devices', id: 'settings-move', detail: 'Move to a new device, or sync the ones you use', onclick: () => window.DeviceMoveUI?.open('settings') }),
       settingsRow({ icon: 'palette', title: 'Look and device', id: 'settings-look', detail: mining && !state.watch_only ? 'Appearance, voice & car, about' : 'Appearance, about', onclick: () => openSettingsPage('look') })),
     settingsSection('Help and legal',
       settingsRow({ icon: 'flag', title: 'Report a problem', detail: 'Email support@koajent.com', onclick: () => run(null, () => native('report_email', { subject: 'Parano1d Android — problem report', body: `App: Parano1d Android ${state.app_version || ''}\nDescribe what happened:\n\n(Never include your recovery key or PIN.)` })) }),
@@ -159,7 +161,7 @@ function settingsPrivacyNetwork() {
       settingsRow({ icon: 'nearby', title: 'My VPN and connections', detail: 'My VPN, peers and nearby', onclick: showConnections })),
     state.watch_only ? '' : settingsSection('Nearby',
       settingsRow({ icon: 'nearby', title: 'Nearby refresh', id: 'privacynet-mesh', detail: state.mesh_help ? 'Helping nearby phones: on' : 'Refresh through a nearby phone', onclick: () => openSettingsPage('meshrefresh') })),
-    // Wallet Link (internal edition only): like iOS Settings › Website sessions.
+    // Wallet Link (both editions): like iOS Settings › Website sessions.
     window.WalletLinkUI && !state.watch_only ? settingsSection('Websites',
       settingsRow({ icon: 'globe', title: 'Website sessions', id: 'settings-walletlink', detail: (state.wallet_link?.links || []).length ? `${state.wallet_link.links.length} linked` : 'Connect a website with Wallet Link', onclick: () => openSettingsPage('walletlink') })) : '']];
 }
@@ -841,11 +843,12 @@ function settingsAppearance() {
   const mining = typeof MiningUI !== 'undefined';
   // Order (update 194 §2): header card, Main tabs, the looks, then Balances.
   return ['Appearance', [settingsBack('Look and device', () => openSettingsPage('look')), settingsHero('palette', 'Appearance', 'Looks only. Everything works the same in every look.'),
-    (mining || typeof GiftCardsUI !== 'undefined') ? settingsSection('Main tabs',
+    (mining || typeof GiftCardsUI !== 'undefined' || typeof ExtraTab !== 'undefined') ? settingsSection('Main tabs',
       mining ? settingsRow({ icon: 'mining', title: 'Mining tab', detail: 'Show Mining in the tab bar to check and start or stop your own mining computers. This phone never mines.',
         control: settingsToggle('Mining tab', MiningUI.tabOn(), async () => { const on = !MiningUI.tabOn(); MiningUI.setTab(on); if (!on && tab === 'mining') selectTab('wallet'); }) }) : '',
       typeof GiftCardsUI !== 'undefined' ? settingsRow({ icon: 'gift', title: 'Gift Cards tab', id: 'giftcards-tab-row', detail: 'Show Gift Cards in the tab bar: make gift cards and paper wallets, check merch cards and claim.',
-        control: settingsToggle('Gift Cards tab', GiftCardsUI.tabOn(), async () => { const on = !GiftCardsUI.tabOn(); GiftCardsUI.setTab(on); if (!on && tab === 'giftcards') selectTab('wallet'); }) }) : '') : '',
+        control: settingsToggle('Gift Cards tab', GiftCardsUI.tabOn(), async () => { const on = !GiftCardsUI.tabOn(); GiftCardsUI.setTab(on); if (!on && tab === 'giftcards') selectTab('wallet'); }) }) : '',
+      typeof ExtraTab !== 'undefined' ? ExtraTab.settingsRow() : '') : '',
     settingsSection('Look', ...looks),
     settingsSection('Balances',
       settingsRow({ icon: 'eye-off', title: 'Hide balances', detail: 'Shows dots instead of amounts on Home and on your watch.',

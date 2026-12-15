@@ -16,6 +16,7 @@ import androidx.wear.watchface.complications.datasource.SuspendingComplicationDa
 /** NOID balance complication. Updated when the phone publishes new state; shows "Hidden" with Hide balances on. */
 class BalanceComplicationService : SuspendingComplicationDataSourceService() {
     override suspend fun onComplicationRequest(request: ComplicationRequest): ComplicationData? {
+        Tr.init(this)
         PhoneLink.loadSaved(this)
         val state = PhoneLink.state.value
         val value = when {
@@ -31,13 +32,13 @@ class BalanceComplicationService : SuspendingComplicationDataSourceService() {
 
     private fun build(type: ComplicationType, value: String, height: Long): ComplicationData? {
         val tap = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
-        val description = PlainComplicationText.Builder("NOID balance $value").build()
+        val description = PlainComplicationText.Builder(tr("NOID balance $value")).build()
         return when (type) {
             ComplicationType.SHORT_TEXT -> ShortTextComplicationData.Builder(PlainComplicationText.Builder(value).build(), description)
-                .setTitle(PlainComplicationText.Builder("NOID").build()).setTapAction(tap).build()
+                .setTitle(PlainComplicationText.Builder(tr("NOID")).build()).setTapAction(tap).build()
             ComplicationType.LONG_TEXT -> LongTextComplicationData.Builder(
-                PlainComplicationText.Builder(if (value == "Hidden" || value == "—") "NOID $value" else "$value NOID").build(), description)
-                .setTitle(PlainComplicationText.Builder(if (height > 0) "Verified · block $height" else "Parano1d").build()).setTapAction(tap).build()
+                PlainComplicationText.Builder(tr(if (value == "Hidden" || value == "—") "NOID $value" else "$value NOID")).build(), description)
+                .setTitle(PlainComplicationText.Builder(tr(if (height > 0) "Verified · block $height" else "Parano1d")).build()).setTapAction(tap).build()
             else -> null
         }
     }

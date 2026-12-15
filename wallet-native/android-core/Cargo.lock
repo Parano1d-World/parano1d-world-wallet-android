@@ -3175,6 +3175,7 @@ name = "paranoid-ios-core"
 version = "0.1.0"
 dependencies = [
  "argon2",
+ "blake3",
  "hex",
  "noid_core_sdk",
  "noid_gkr_sdk",

@@ -131,6 +131,26 @@ fn read_bounded(path:&Path,limit:u64)->Result<Option<Vec<u8>>,String> {
         Err(_)=>Err("Cannot read payment journal".into())
     }
 }
+/// Holds the journal's lock file exclusively while the journal is open. Rust's `File::lock` isn't implemented for
+/// Android (it always returns Unsupported, so the journal could never open there), so Android calls flock(2) itself,
+/// exactly as std does on Linux and Apple. Every other platform keeps `File::lock`.
+#[cfg(target_os="android")]
+fn exclusive(file:&File)->std::io::Result<()> {flock_exclusive(file)}
+#[cfg(not(target_os="android"))]
+fn exclusive(file:&File)->std::io::Result<()> {file.lock()}
+#[cfg(unix)]
+#[cfg_attr(not(target_os="android"),allow(dead_code))] // used on Android, and by its test everywhere
+fn flock_exclusive(file:&File)->std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    extern "C" { fn flock(fd:i32,operation:i32)->i32; }
+    const LOCK_EX:i32=2;
+    loop {
+        // SAFETY: the descriptor belongs to `file`, which outlives this call.
+        if unsafe{flock(file.as_raw_fd(),LOCK_EX)}==0 {return Ok(());}
+        let error=std::io::Error::last_os_error();
+        if error.kind()!=std::io::ErrorKind::Interrupted {return Err(error);}
+    }
+}
 impl Journal {
     pub fn open(directory:&Path)->Result<Self,String> {
         if !directory.is_absolute() {return Err("Payment journal requires an absolute app-owned path".into());}
@@ -139,7 +159,7 @@ impl Journal {
         let directory=directory.canonicalize().map_err(|_|"Invalid payment storage")?;
         let lock_path=directory.join("payment.lock");ordinary(&lock_path)?;
         let lock=OpenOptions::new().read(true).write(true).create(true).truncate(false).open(lock_path).map_err(|_|"Cannot open payment lock")?;
-        lock.lock().map_err(|_|"Cannot lock payment journal")?;
+        exclusive(&lock).map_err(|_|"Cannot lock payment journal")?;
         let mut journal=Self{directory:directory.clone(),_lock:lock,entries:Vec::new(),active:None};
         if let Some(bytes)=read_bounded(&directory.join("ledger.json"),MAX_LEDGER_BYTES)? {
             let ledger:Value=serde_json::from_slice(&bytes).map_err(|_|"Payment ledger is damaged; do not overwrite it")?;
@@ -346,6 +366,19 @@ impl Journal {
     #[test] fn offline_delivery_survives_restart_without_changing_signed_bytes(){let t=Temp::new();{let mut j=Journal::open(&t.0).unwrap();begin(&mut j,'a').unwrap();j.authorized_offline(&[1,2,3]).unwrap();}let j=Journal::open(&t.0).unwrap();let saved=j.current().unwrap();assert_eq!(saved["state"],"authorized");assert_eq!(saved["offline_delivery"],true);assert_eq!(saved["intent_hex"],"010203");}
     #[test] fn corruption_fails_closed(){let t=Temp::new();fs::write(t.0.join("pending.json"),b"broken").unwrap();assert!(Journal::open(&t.0).is_err());assert_eq!(fs::read(t.0.join("pending.json")).unwrap(),b"broken");}
     #[test] fn tampered_saved_intent_fails_closed(){let t=Temp::new();{let mut j=Journal::open(&t.0).unwrap();begin(&mut j,'a').unwrap();j.authorized(&[1]).unwrap();}let path=t.0.join("ledger.json");let mut value:Value=serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();value["entries"][0]["intent_hex"]=json!("02");fs::write(path,serde_json::to_vec(&value).unwrap()).unwrap();assert!(Journal::open(&t.0).is_err());}
+    /// The Android lock path (flock), run on any Unix: a second holder waits until the first lets go.
+    #[cfg(unix)] #[test] fn flock_lock_is_exclusive_until_released(){
+        use std::os::fd::AsRawFd;
+        extern "C" { fn flock(fd:i32,operation:i32)->i32; }
+        const LOCK_EX:i32=2; const LOCK_NB:i32=4;
+        let t=Temp::new();let path=t.0.join("payment.lock");
+        let first=OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&path).unwrap();
+        flock_exclusive(&first).unwrap();
+        let second=OpenOptions::new().read(true).write(true).open(&path).unwrap();
+        assert_ne!(unsafe{flock(second.as_raw_fd(),LOCK_EX|LOCK_NB)},0,"a second holder must not get the lock");
+        drop(first);
+        flock_exclusive(&second).unwrap();
+    }
     #[test] fn concurrent_authorizations_are_serialized(){let t=Temp::new();let paths=[t.0.clone(),t.0.clone()];let handles:Vec<_>=paths.into_iter().enumerate().map(|(i,p)|std::thread::spawn(move||{let mut j=Journal::open(&p).unwrap();begin(&mut j,if i==0{'a'}else{'d'}).is_ok()})).collect();assert_eq!(handles.into_iter().filter_map(|h|h.join().ok()).filter(|v|*v).count(),1);}
     #[test] fn cancel_only_unexported_preparation(){let t=Temp::new();let mut j=Journal::open(&t.0).unwrap();begin(&mut j,'a').unwrap();assert!(j.cancel_preparing(&"d".repeat(64)).is_err());j.cancel_preparing(&"b".repeat(64)).unwrap();begin(&mut j,'d').unwrap();j.authorized(&[1]).unwrap();assert!(j.cancel_preparing(&"b".repeat(64)).is_err());}
     #[test] fn settlement_requires_authorized_matching_identity_and_survives_restart(){let t=Temp::new();{let mut j=Journal::open(&t.0).unwrap();begin(&mut j,'a').unwrap();assert!(j.mark_finalized(&"b".repeat(64),5).is_err());j.authorized(&[1]).unwrap();assert!(j.mark_finalized(&"d".repeat(64),5).is_err());j.mark_finalized(&"b".repeat(64),5).unwrap();}let mut j=Journal::open(&t.0).unwrap();assert_eq!(j.current().unwrap()["state"],"finalized");assert!(begin(&mut j,'d').is_ok());assert!(t.0.join(format!("settled-{}.json","b".repeat(64))).exists());}

@@ -1396,3 +1396,27 @@ dialog{border-radius:24px}dialog h2{font:700 22px var(--sans)}
 .card-note.danger,.wl-warning{color:#ff6b6b}
 .card-note.mint{color:var(--mint,#3fe09b)}
 .wl-row .outline-button{flex:none}
+
+/* Move to another device (move.js): above setup and dialogs, the same calm full screen as setup. */
+.move-view{z-index:30}.move-inner{padding-top:28px}.move-close{padding:6px 0 18px}.move-qr{max-width:320px;margin:20px auto}.move-qr svg{max-width:300px}
+.move-code{font:700 44px/1.2 var(--mono);letter-spacing:4px;text-align:center;margin:26px 0 8px;font-variant-numeric:tabular-nums}
+.move-note{display:block;font:11px/1.8 var(--mono);color:var(--muted);margin-top:14px}.move-check{margin:18px 0 4px;font:13px var(--sans)}
+.move-summary{border-top:1px solid var(--line);margin:18px 0}.move-wait{font:700 40px var(--mono);text-align:center;margin:40px 0}.move-problem{margin-top:16px;line-height:1.6}
+.move-frame-track{height:4px;background:var(--line);border-radius:2px;margin:-10px auto 16px;max-width:300px;overflow:hidden}.move-frame-bar{height:100%;background:var(--green);width:0}
+.move-view .setup-actions{display:flex;flex-direction:column;gap:12px;margin-top:24px}.move-view .setup-secondary{width:100%}
+.move-view .move-qr{margin:20px auto 4px}.move-view .wallet-reminder p{margin-bottom:0}.move-view .move-note+.move-note{margin-top:6px}
+.move-view input.move-code-input{font:700 28px var(--mono);letter-spacing:4px;text-align:center;font-variant-numeric:tabular-nums}
+.move-view p.move-problem{color:#a42e21;margin:16px 0 0}:root[data-theme="dark"] .move-view p.move-problem,:root[data-look="world"] .move-view p.move-problem,:root[data-look="cyber"] .move-view p.move-problem{color:#ffb0a6}
+.move-view label.move-check{display:flex;align-items:center;gap:12px;margin:18px 0 4px}.move-view label.move-check input{width:22px;min-height:22px;height:22px;margin:0;flex-shrink:0}
+.move-view small.move-hint{display:block;font:11px/1.5 var(--mono);color:var(--muted);margin:-6px 0 4px 6px}
+/* Languages (Dec 2026): Spanish runs about a third longer than English. Titles wrap beside switches instead of
+   running under them, and buttons wrap rather than cut words off. */
+.connection-card-heading>.card-title,.connection-card-heading>strong{min-width:0;overflow-wrap:anywhere}
+.connection-toggle{flex-shrink:0}
+:root:not([lang="en"]) .primary-button,:root:not([lang="en"]) .outline-button,:root:not([lang="en"]) .text-button{white-space:normal;overflow-wrap:anywhere;height:auto;min-height:44px}
+:root:lang(zh) body{word-break:normal;line-break:strict}
+:root:not([lang="en"]) .account-chip{max-width:70%}
+/* In settings rows the switch itself shows On or Off (like iOS); the word beside it is left to screen readers in the
+   longer languages so the row's title keeps its room. */
+:root:not([lang="en"]) :is(.settings-line.icon-row,.connection-card-heading) .connection-toggle>span:first-child{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+:root:not([lang="en"]) :is(.settings-line.icon-row,.connection-card-heading) .connection-toggle{min-width:44px}

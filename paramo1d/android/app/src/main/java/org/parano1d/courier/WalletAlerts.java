@@ -77,12 +77,12 @@ final class WalletAlerts {
         if (appVisible && !on(context, FOREGROUND)) return;
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         if (manager == null || !manager.areNotificationsEnabled()) return;
-        manager.createNotificationChannel(new NotificationChannel(CHANNEL, "Wallet activity", NotificationManager.IMPORTANCE_DEFAULT));
+        manager.createNotificationChannel(new NotificationChannel(CHANNEL, I18n.t("Wallet activity"), NotificationManager.IMPORTANCE_DEFAULT));
         Intent intent = new Intent(context, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         PendingIntent open = PendingIntent.getActivity(context, 7, intent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         manager.notify(Math.floorMod(id.hashCode(), 1_000_000) + 2_000_000, new Notification.Builder(context, CHANNEL)
-            .setSmallIcon(R.drawable.ic_message).setContentTitle(title).setContentText(body)
-            .setStyle(new Notification.BigTextStyle().bigText(body)).setContentIntent(open).setAutoCancel(true)
+            .setSmallIcon(R.drawable.ic_message).setContentTitle(I18n.t(title)).setContentText(I18n.t(body))
+            .setStyle(new Notification.BigTextStyle().bigText(I18n.t(body))).setContentIntent(open).setAutoCancel(true)
             .setLocalOnly(true).build());
     }
 
@@ -91,26 +91,26 @@ final class WalletAlerts {
         String amount; try { amount = noid(new BigInteger(micronoid)) + " NOID"; } catch (Exception unknown) { amount = "A tap payment"; }
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         if (manager == null || !manager.areNotificationsEnabled()) return;
-        manager.createNotificationChannel(new NotificationChannel(CHANNEL, "Wallet activity", NotificationManager.IMPORTANCE_DEFAULT));
+        manager.createNotificationChannel(new NotificationChannel(CHANNEL, I18n.t("Wallet activity"), NotificationManager.IMPORTANCE_DEFAULT));
         Intent intent = new Intent(context, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         PendingIntent open = PendingIntent.getActivity(context, 7, intent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         String body = TapFollow.FAILED_NOTE + " (" + amount + " · " + shortTx(txid) + ")";
         manager.notify(Math.floorMod(("tap-failed-" + txid).hashCode(), 1_000_000) + 2_000_000, new Notification.Builder(context, CHANNEL)
-            .setSmallIcon(R.drawable.ic_message).setContentTitle("Tap payment not accepted").setContentText(body)
-            .setStyle(new Notification.BigTextStyle().bigText(body)).setContentIntent(open).setAutoCancel(true).setLocalOnly(true).build());
+            .setSmallIcon(R.drawable.ic_message).setContentTitle(I18n.t("Tap payment not accepted")).setContentText(I18n.t(body))
+            .setStyle(new Notification.BigTextStyle().bigText(I18n.t(body))).setContentIntent(open).setAutoCancel(true).setLocalOnly(true).build());
     }
     /** A tap payment reported as not accepted (time limit) that confirmed later: always told, so a second payment can be refunded. */
     static void tapConfirmedLate(Context context, String micronoid, String txid) {
         String amount; try { amount = noid(new BigInteger(micronoid)) + " NOID"; } catch (Exception unknown) { amount = "A tap payment"; }
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         if (manager == null || !manager.areNotificationsEnabled()) return;
-        manager.createNotificationChannel(new NotificationChannel(CHANNEL, "Wallet activity", NotificationManager.IMPORTANCE_DEFAULT));
+        manager.createNotificationChannel(new NotificationChannel(CHANNEL, I18n.t("Wallet activity"), NotificationManager.IMPORTANCE_DEFAULT));
         Intent intent = new Intent(context, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         PendingIntent open = PendingIntent.getActivity(context, 7, intent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         String body = amount + " (" + shortTx(txid) + "): " + TapFollow.LATE_NOTE;
         manager.notify(Math.floorMod(("tap-late-" + txid).hashCode(), 1_000_000) + 2_000_000, new Notification.Builder(context, CHANNEL)
-            .setSmallIcon(R.drawable.ic_message).setContentTitle("Tap payment confirmed late").setContentText(body)
-            .setStyle(new Notification.BigTextStyle().bigText(body)).setContentIntent(open).setAutoCancel(true).setLocalOnly(true).build());
+            .setSmallIcon(R.drawable.ic_message).setContentTitle(I18n.t("Tap payment confirmed late")).setContentText(I18n.t(body))
+            .setStyle(new Notification.BigTextStyle().bigText(I18n.t(body))).setContentIntent(open).setAutoCancel(true).setLocalOnly(true).build());
     }
     /** iOS 69: a tap payment confirmed on the network; only with the "NOID received" alert on. */
     static void tapConfirmed(Context context, String micronoid, String txid, boolean appVisible) {
@@ -270,11 +270,11 @@ final class WalletAlerts {
 
     /** On approval (iOS 221): "Payment sent / NFT sent / Tokens sent" with what, fee, short recipient and short tx ID. */
     /** The switch a send from this phone belongs to. */
-    static String sendSwitch(String kind) { return "nft".equals(kind) ? NFT_CHANGES : "token".equals(kind) ? TOKENS_OUT : SENDS; }
+    static String sendSwitch(String kind) { return "nft".equals(kind) ? NFT_CHANGES : "token".equals(kind) || "stake".equals(kind) ? TOKENS_OUT : SENDS; }
     static void sent(Context context, String kind, String what, String feeNoid, String to, String txid, boolean appVisible) {
         noteLocalSend(context);
         if (!on(context, sendSwitch(kind)) || txid == null) return;
-        post(context, "send-" + txid, "nft".equals(kind) ? "NFT sent" : "token".equals(kind) ? "Tokens sent" : "Payment sent",
+        post(context, "send-" + txid, "nft".equals(kind) ? "NFT sent" : "stake".equals(kind) ? "Tokens staked" : "token".equals(kind) ? "Tokens sent" : "Payment sent",
             details(context, kind, what, feeNoid, to, txid, "confirming on the network"), appVisible);
     }
     static String details(Context context, String kind, String what, String feeNoid, String to, String txid, String stage) {
@@ -293,7 +293,7 @@ final class WalletAlerts {
     static void finalizedSend(Context context, String kind, String what, String feeNoid, String to, String txid, boolean appVisible) {
         noteLocalSend(context);
         if (!on(context, sendSwitch(kind)) || txid == null) return;
-        post(context, "send-final-" + txid, "nft".equals(kind) ? "NFT transfer confirmed" : "token".equals(kind) ? "Token transfer confirmed" : "Payment confirmed",
+        post(context, "send-final-" + txid, "nft".equals(kind) ? "NFT transfer confirmed" : "stake".equals(kind) ? "Stake confirmed" : "token".equals(kind) ? "Token transfer confirmed" : "Payment confirmed",
             details(context, kind, what, feeNoid, to, txid, "final on the chain, verified on this phone"), appVisible);
     }
 }

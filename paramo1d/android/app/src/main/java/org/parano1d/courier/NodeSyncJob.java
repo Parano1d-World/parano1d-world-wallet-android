@@ -39,6 +39,7 @@ public final class NodeSyncJob extends JobService {
     }
 
     @Override public boolean onStartJob(JobParameters params) {
+        I18n.init(this);
         File artifacts = new File(getFilesDir(), "artifacts"), chain = new File(getFilesDir(), "chain");
         if (!new File(artifacts, "legacy").isFile()) return false; // verification parameters not installed yet
         stopped = false;

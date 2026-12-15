@@ -15,7 +15,7 @@ const { bridge, server } = require('./ui.test.cjs');
     await page.evaluate(() => localStorage.setItem('send.layout.v2', 'standard')); // this test covers the Standard layout
     await page.locator('#send-button').click();
     const address = page.getByLabel('Recipient NOID address');
-    const amount = page.getByLabel('Amount · NOID', { exact: true });
+    const amount = page.getByLabel('Amount', { exact: true });
     await amount.fill('0.010000');
     await page.evaluate(() => { testScanResult = { kind: 'address', text: 'o1fixture-scanned-recipient' }; });
     await page.getByRole('button', { name: 'Scan a NOID address', exact: true }).click();
