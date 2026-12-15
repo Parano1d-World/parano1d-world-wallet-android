@@ -622,28 +622,104 @@ function stakeStart(unlock, tip) {
   for (const days of [7, 30, 90]) { const from = unlock - days * 2880 - 33; if (from > 0 && from <= tip) return { from, about: true }; }
   return { from: 0, about: true };
 }
-/** "Estimated ≈ 0.8294 NOID a day · …" (the website's wording), or null when there is nothing to estimate. */
-function stakeEstimateText(est, share, avg) {
+/** 15 Dec (owner: "bolder, easier to glance at"): an estimate as a big number ("≈ 2.409 NOID a day") with the website's
+ *  explanation under it; null when there is nothing to estimate. Used for the stake approval's preview. */
+function stakeEstimate(est, share, avg, id = 'stake-estimate') {
   if (!est || !share || !avg) return null;
-  return `Estimated ≈ ${fourDigits(micro(est))} NOID a day · ${share}% of all staked weight × the fund’s recent average of ${fourDigits(micro(avg))} NOID a day. An estimate, not a promise: the fund decides each payout.`;
+  return element('div', { class: 'stake-estimate', id },
+    element('span', { class: 'eyebrow', text: 'ESTIMATED REWARD' }),
+    element('div', { class: 'stake-estimate-line' }, element('strong', { class: 'stake-estimate-value', text: `≈ ${fourDigits(micro(est))} NOID` }), element('span', { class: 'stake-estimate-unit', text: 'a day' })),
+    element('p', { class: 'card-note', text: `${share}% of all staked weight × the fund’s recent average of ${fourDigits(micro(avg))} NOID a day. An estimate, not a promise: the fund decides each payout.` }));
 }
-/** 15 Dec: fund payouts received and the estimated reward, filled in once the explorer answers. Rewards come in NOID
- *  from the O1 Network Fund straight to this wallet; nothing is claimed, and a stake unlocks by itself. */
-function stakeRewardsBlock() {
-  const box = element('section', { class: 'stake-rewards', id: 'stake-rewards' }, element('span', { class: 'eyebrow', text: 'REWARDS' }),
-    element('p', { class: 'card-note', id: 'stake-auto-unlock', text: 'Unlocks by itself at its unlock block. Nothing to claim.' }));
-  native('staking_info', {}).then(info => {
-    const pay = info?.payouts || {}, recent = pay.recent || [], count = Number(pay.count || 0);
-    if (count > 0) box.append(element('p', { id: 'stake-payouts', text: hideBalances ? (count === 1 ? 'NOID from the fund · 1 payout' : `NOID from the fund · ${count} payouts`)
-      : count === 1 ? `NOID from the fund: ${micro(pay.total_micro)} · 1 payout` : `NOID from the fund: ${micro(pay.total_micro)} · ${count} payouts` }));
-    else box.append(element('p', { class: 'card-note', id: 'stake-payouts', text: 'No payouts from the fund yet. They come in NOID, about once a day, once they reach 0.05 NOID.' }));
-    for (const r of recent.slice(0, 5)) box.append(element('button', { class: 'receipt-row compact-row stake-payout', 'data-txid': r.txid, onclick: () => run(null, () => native('explorer_tx', { txid: r.txid })) },
+/** The fund's answer for this wallet, asked at most once a minute (display only; nothing is decided from it). */
+let stakingInfoCache = null;
+function loadStakingInfo() {
+  if (stakingInfoCache && Date.now() - stakingInfoCache.at < 60000) return stakingInfoCache.promise;
+  const promise = native('staking_info', {}); stakingInfoCache = { at: Date.now(), promise };
+  promise.catch(() => { if (stakingInfoCache?.promise === promise) stakingInfoCache = null; });
+  return promise;
+}
+/** This wallet's locks of one token from the verified holdings, one per unlock block (outputs at one block add up),
+ *  soonest first; the start block is the signed one, or the 7/30/90-day term's (about). */
+function stakeLocks(assetId) {
+  const d = assetState?.data, tip = Number(d?.holdings?.height || state?.chain?.height || 0), byBlock = new Map();
+  for (const i of d?.holdings?.items || []) {
+    if (i.type !== 'token' || i.asset_id !== assetId || !(Number(i.unlock_height || 0) > tip)) continue;
+    const at = Number(i.unlock_height); let u = 0n; try { u = BigInt(i.units || '0'); } catch { }
+    byBlock.set(at, (byBlock.get(at) || 0n) + u);
+  }
+  const signed = new Map((state?.stakes || []).map(k => [Number(k.unlock_height), k]));
+  const locks = [...byBlock.entries()].sort((a, b) => a[0] - b[0]).map(([at, units]) => {
+    const known = Number(signed.get(at)?.locked_height || 0);
+    return { at, units, ...(known ? { from: known, about: false } : stakeStart(at, tip)) };
+  });
+  return { tip, locks };
+}
+/** The program's weight for a lock length: ≥ 60 days 2×, ≥ 19 days 1.5×, otherwise (or unknown) 1× (as iOS 106). */
+function stakeTermBps(days) { return days >= 60 ? 20000n : days >= 19 ? 15000n : 10000n; }
+/** 15 Dec (handoff-all-1215-staking-estimate-big-number): the wallet's estimate split over its stakes by weight
+ *  (units × term; the wallet-wide First Crew boost cancels out), and what each makes by its unlock block. */
+function stakeSplit(walletDailyMicro, locks, tip) {
+  let daily = 0n; try { daily = BigInt(walletDailyMicro || '0'); } catch { }
+  if (daily <= 0n || !locks.length) return null;
+  const weights = locks.map(l => l.units * stakeTermBps(l.from ? (l.at - l.from) / 2880 : 0));
+  const sum = weights.reduce((a, b) => a + b, 0n); if (sum <= 0n) return null;
+  let byLast = 0n;
+  const rows = new Map(locks.map((l, n) => {
+    const d = daily * weights[n] / sum, by = d * BigInt(Math.max(0, l.at - tip)) / 2880n; byLast += by;
+    return [l.at, { daily: d, byUnlock: by }];
+  }));
+  return { rows, daily, byLast };
+}
+/** "≈ 0.672": micro-NOID rounded half-up to `places` decimals, trailing zeros dropped. */
+function approxNoid(microValue, places) {
+  const scale = 10n ** BigInt(6 - places), v = (BigInt(microValue) + scale / 2n) / scale, base = 10n ** BigInt(places);
+  const whole = (v / base).toLocaleString('en-US'), frac = String(v % base).padStart(places, '0').replace(/0+$/, '');
+  return `≈ ${whole}${frac ? '.' + frac : ''}`;
+}
+/** A stake card's soft mint row: "≈ 0.672 NOID a day" and "≈ 55.8 NOID by unlock". */
+function stakeEstimateRow(e) {
+  const hide = v => hideBalances ? '••••••' : v;
+  return element('div', { class: 'stake-est-row' },
+    element('span', { class: 'stake-est-left' }, element('span', { class: 'stake-est-icon', 'aria-hidden': 'true' }, icon('sym-sparkles')),
+      element('strong', { class: 'stake-est-daily', text: hide(approxNoid(e.daily, 3)) }), element('small', { text: 'NOID a day' })),
+    element('span', { class: 'stake-est-right' }, element('strong', { class: 'stake-est-by', text: hideBalances ? '••••••' : `${approxNoid(e.byUnlock, 2)} NOID` }), element('small', { text: 'by unlock' })));
+}
+/** The solid mint total card after the last stake. */
+function stakeTotalCard(split, count, info) {
+  return element('div', { class: 'stake-total-card', id: 'stake-total' },
+    element('div', { class: 'stake-total-head' }, element('span', { text: 'TOTAL ESTIMATED REWARD' }), element('span', { text: count === 1 ? '1 stake' : `${count} stakes` })),
+    element('div', { class: 'stake-total-line' }, element('strong', { class: 'stake-total-value', text: hideBalances ? '••••••' : approxNoid(split.daily, 3) }), element('span', { text: 'NOID a day' })),
+    element('div', { class: 'stake-total-by' }, element('span', { class: 'stake-est-icon', 'aria-hidden': 'true' }, icon('clock')),
+      element('span', { text: hideBalances ? '••••••' : `${approxNoid(split.byLast, 2)} NOID by the last unlock` })),
+    hideBalances ? '' : element('p', { class: 'stake-total-note', text: `Estimated ≈ ${fourDigits(micro(info.est_daily_micro))} NOID a day · ${info.share_pct}% of all staked weight × the fund’s recent average of ${fourDigits(micro(info.avg_daily_micro))} NOID a day. An estimate, not a promise: the fund decides each payout.` }));
+}
+/** The "Staking rewards" card: payouts only (NOID from the O1 Network Fund, straight to this wallet); null when none. */
+function stakePayoutsCard(info) {
+  const pay = info?.payouts || {}, recent = pay.recent || [], count = Number(pay.count || 0);
+  if (!(count > 0)) return null;
+  return element('section', { class: 'stake-rewards', id: 'stake-rewards' },
+    element('div', { class: 'stake-head' }, element('span', { class: 'stake-icon', 'aria-hidden': 'true' }, icon('gift')), element('strong', { text: 'Staking rewards' })),
+    element('p', { id: 'stake-payouts', text: hideBalances ? (count === 1 ? 'NOID from the fund · 1 payout' : `NOID from the fund · ${count} payouts`)
+      : count === 1 ? `NOID from the fund: ${micro(pay.total_micro)} · 1 payout` : `NOID from the fund: ${micro(pay.total_micro)} · ${count} payouts` }),
+    ...recent.slice(0, 5).map(r => element('button', { class: 'receipt-row compact-row stake-payout', 'data-txid': r.txid, onclick: () => run(null, () => native('explorer_tx', { txid: r.txid })) },
       element('span', { class: 'compact-main' }, element('strong', { text: 'Staking reward' }), element('small', { text: `Block ${Number(r.height).toLocaleString('en-US')}` })),
-      element('span', { class: 'compact-side' }, element('span', { class: 'compact-amount amount-in', text: hideBalances ? '••••' : `+${micro(r.amount_micro)} NOID` }))));
-    const text = stakeEstimateText(info?.est_daily_micro, info?.share_pct, info?.avg_daily_micro);
-    if (text && !hideBalances) box.append(element('p', { class: 'card-note', id: 'stake-estimate', text }));
-  }).catch(failed => box.append(element('p', { class: 'card-note', id: 'stake-rewards-off', text: String(failed?.message || failed || '') })));
-  return box;
+      element('span', { class: 'compact-side' }, element('span', { class: 'compact-amount amount-in', text: hideBalances ? '••••' : `+${micro(r.amount_micro)} NOID` })))));
+}
+/** Fills a list of stake cards (elements with data-unlock) once the fund answers: each card's row, the total card
+ *  after the last one, then the payouts card. Nothing is shown without an estimate; ONE only. */
+function fillStakeRewards(cards, after, assetId, withTotal) {
+  if (assetId !== ONE_TOKEN) return;
+  loadStakingInfo().then(info => {
+    const { tip, locks } = stakeLocks(assetId);
+    const split = info?.est_daily_micro && info?.share_pct && info?.avg_daily_micro ? stakeSplit(info.est_daily_micro, locks, tip) : null;
+    let anchor = after;
+    if (split) {
+      for (const card of cards) { const e = split.rows.get(Number(card.dataset.unlock)); if (e) card.append(stakeEstimateRow(e)); }
+      if (withTotal) { const total = stakeTotalCard(split, locks.length, info); anchor.after(total); anchor = total; }
+    }
+    const payouts = stakePayoutsCard(info); if (payouts) anchor.after(payouts);
+  }).catch(() => { });
 }
 function showStake(k) {
   const name = tokenName(k.asset_id), p = stakeProgress(k);
@@ -656,13 +732,16 @@ function showStake(k) {
       stakeBar(p.share), element('p', { class: 'card-note', id: 'stake-status', text: p.status })),
     element('div', { class: 'review-row' }, element('span', { text: 'Stays at' }), element('strong', { text: 'Your wallet' })),
     element('div', { class: 'review-row' }, element('span', { text: 'Early unlock' }), element('strong', { text: 'Not possible' })),
-    k.site ? element('div', { class: 'review-row' }, element('span', { text: 'Asked by' }), element('strong', { text: k.site })) : '',
+    // 15 Dec (owner, handoff-all-1215-history-no-site-line): History doesn't say which site asked (the saved field stays;
+    // the approval screen still shows the requesting site before anything is signed).
     k.fee ? element('div', { class: 'review-row' }, element('span', { text: 'Network fee' }), element('span', { text: `${k.fee} NOID` })) : '',
     element('details', { class: 'advanced-settings', id: 'stake-technical' }, element('summary', { text: 'Technical details' }),
       element('div', { class: 'review-row column' }, element('span', { text: 'Token ID' }), element('span', { class: 'code', text: k.asset_id })),
       element('div', { class: 'review-row column' }, element('span', { text: 'Transaction' }), element('span', { class: 'code', text: k.txid })),
       element('button', { class: 'text-button', text: 'View in explorer', onclick: () => run(null, () => native('explorer_tx', { txid: k.txid })) })),
-    k.asset_id === ONE_TOKEN ? stakeRewardsBlock() : ''], 'HISTORY');
+    k.asset_id === ONE_TOKEN ? element('p', { class: 'card-note', id: 'stake-auto-unlock', text: 'Unlocks by itself at its unlock block. Nothing to claim.' }) : ''], 'HISTORY');
+  // 15 Dec: this stake's estimate in its card, then the fund's payouts.
+  const card = document.querySelector('#modal .stake-card'); if (card) { card.dataset.unlock = String(k.unlock_height); fillStakeRewards([card], document.getElementById('stake-auto-unlock') || card, k.asset_id, false); }
 }
 function sendRow(p, o) {
   return element('button', { class: `receipt-row send-row${o.tag ? ` tag-${o.tag}` : ''}`, 'data-txid': p.txid, onclick: () => p.txid && showPaymentStatus(p, o) },

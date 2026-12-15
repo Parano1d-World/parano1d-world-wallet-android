@@ -55,13 +55,34 @@ const TO = 'o1nlk24kspy066fhe68kukqmjv6du082utgsld48ns74mp9ar7f8dq3cndeu';
     const staked = await page.locator('#staked-section').innerText();
     assert.match(staked, /STAKED[\s\S]*2\.500000 No One staked[\s\S]*Unlocks #1,500[\s\S]*12\.500000 No One staked[\s\S]*Unlocks #2,000/, '15 Dec (iOS 103): the token page lists each locked amount, soonest first');
     assert.equal(await page.locator('#staked-section .stake-card').count(), 2, 'one card per stake');
-    await page.locator('#stake-estimate').waitFor();
-    const rewards = await page.locator('#stake-rewards').innerText();
-    for (const line of ['Nothing to claim', 'NOID from the fund: 4341.069594 · 2 payouts', 'Staking reward', '+2170.977897 NOID',
+    // 15 Dec (handoff-all-1215-staking-estimate-big-number): each stake's estimate, a total card, then payouts only.
+    await page.locator('#stake-total').waitFor();
+    const rows = await page.locator('#staked-section .stake-card .stake-est-row').allInnerTexts();
+    assert.equal(rows.length, 2, 'a row in each stake card');
+    assert.match(rows[0], /≈ 0\.138[\s\S]*NOID a day[\s\S]*≈ 0\.02 NOID[\s\S]*by unlock/, 'soonest stake: its share by weight, and what it makes by its unlock');
+    assert.match(rows[1], /≈ 0\.691[\s\S]*NOID a day[\s\S]*≈ 0\.24 NOID/);
+    const total = await page.locator('#stake-total').innerText();
+    for (const line of ['TOTAL ESTIMATED REWARD', '2 stakes', '≈ 0.829', 'NOID a day', '≈ 0.26 NOID by the last unlock',
       'Estimated ≈ 0.8294 NOID a day · 0.36% of all staked weight × the fund’s recent average of 230.4 NOID a day. An estimate, not a promise: the fund decides each payout.'])
-      assert.ok(rewards.includes(line), `rewards show "${line}"`);
+      assert.ok(total.includes(line), `total card shows "${line}"`);
+    const big = await page.locator('.stake-total-value').evaluate(e => ({ size: parseFloat(getComputedStyle(e).fontSize), weight: Number(getComputedStyle(e).fontWeight) }));
+    assert.ok(big.size >= 32 && big.weight >= 800, `big and heavy (${JSON.stringify(big)})`);
+    const order = await page.evaluate(() => [...document.querySelectorAll('#staked-section > *')].map(e => e.id || e.className.split(' ')[0]));
+    assert.ok(order.indexOf('stake-total') === order.lastIndexOf('staked-row') + 1 && order.indexOf('stake-rewards') === order.indexOf('stake-total') + 1, `total after the last stake, then payouts (${order})`);
+    const rewards = await page.locator('#stake-rewards').innerText();
+    for (const line of ['Staking rewards', 'NOID from the fund: 4341.069594 · 2 payouts', 'Staking reward', '+2170.977897 NOID'])
+      assert.ok(rewards.includes(line), `payouts show "${line}"`);
+    assert.ok(!rewards.includes('Estimated'), 'the estimate moved to the total card');
+    assert.match(await page.locator('#stake-auto-unlock').innerText(), /Nothing to claim/);
+    assert.ok(!/APY|guaranteed|earn/i.test(await page.locator('#staked-section').innerText()), 'neutral wording');
+    await page.locator('#staked-section').screenshot({ path: path.join(output, 'stake-estimate.png') });
+    // The handoff's example: 230 for 90 days and 100 for 7 days, 0.56 NOID a day → 0.46 and 0.10; 10 days left → 4.6.
+    const ex = await page.evaluate(() => { const at = 100000, s = stakeSplit('560000', [{ at, units: 230000000n, from: at - 90 * 2880 }, { at: at + 1, units: 100000000n, from: at + 1 - 7 * 2880 }], at - 10 * 2880);
+      return [approxNoid(s.rows.get(100000).daily, 3), approxNoid(s.rows.get(100001).daily, 3), approxNoid(s.rows.get(100000).byUnlock, 2), stakeSplit('0', [{ at, units: 1n, from: 0 }], 1), stakeSplit('5', [], 1), [5, 18, 19, 59, 60, 0].map(d => String(stakeTermBps(d)))]; });
+    assert.deepEqual(ex, ['≈ 0.46', '≈ 0.1', '≈ 4.6', null, null, ['10000', '10000', '15000', '15000', '20000', '10000']]);
+    checks.push('Token page: a card per stake with its own estimate (a day, and by unlock), a total card after the last stake, then the fund’s payouts; nothing to claim; the split by weight matches the handoff’s example');
     assert.deepEqual(await page.evaluate(() => [stakeStart(21161, 1000), stakeStart(1500, 1000)]), [{ from: 968, about: true }, { from: 0, about: true }], 'a start this phone did not sign comes from the 7/30/90-day terms, marked about');
-    checks.push('Token page: a card per stake; the fund’s payouts (tap → transaction) and the estimated reward; nothing to claim');
+
     const fields = page.locator('#modal input');
     await fields.nth(0).fill(TO); await fields.nth(1).fill('7');
     await page.locator('#modal .primary-button').first().click();
@@ -92,7 +113,8 @@ const TO = 'o1nlk24kspy066fhe68kukqmjv6du082utgsld48ns74mp9ar7f8dq3cndeu';
     assert.equal(await page.locator('#stake-approve').isDisabled(), true, 'needs the tick');
     assert.equal(await page.locator('#stake-last4').count(), 0, '15 Dec (iOS 104): no type-the-last-4 step for a stake');
     await page.locator('#stake-preview-estimate:not([hidden])').waitFor();
-    assert.match(await page.locator('#stake-preview-estimate').innerText(), /^Estimated ≈ 0\.1 NOID a day · 0\.04% of all staked weight/);
+    assert.equal(await page.locator('#stake-preview-estimate .stake-estimate-value').innerText(), '≈ 0.1 NOID');
+    assert.match(await page.locator('#stake-preview-estimate').innerText(), /0\.04% of all staked weight/);
     const previewAsk = (await page.evaluate(() => window.testCalls)).filter(c => c.op === 'staking_info' && c.preview_units).pop();
     assert.equal(previewAsk.preview_units, '5000000'); assert.equal(previewAsk.preview_blocks, 20160, 'blocks from the candidate block to the unlock');
     await page.check('#stake-confirm');
@@ -142,12 +164,14 @@ const TO = 'o1nlk24kspy066fhe68kukqmjv6du082utgsld48ns74mp9ar7f8dq3cndeu';
     assert.ok(bar === 50, `bar halfway (${bar})`);
     await card.click();
     const detail = await page.locator('#modal').innerText();
-    for (const line of ['Lock period: 7 days', 'Amount staked', 'Staked 230.000000 No One', 'Locked at #1,000', 'Unlocks #21,161', 'Your wallet', 'Not possible', 'Asked by', 'parano1dworld.com', 'Technical details']) assert.ok(detail.includes(line), `stake card shows "${line}"`);
+    for (const line of ['Lock period: 7 days', 'Amount staked', 'Staked 230.000000 No One', 'Locked at #1,000', 'Unlocks #21,161', 'Your wallet', 'Not possible', 'Technical details']) assert.ok(detail.includes(line), `stake card shows "${line}"`);
+    assert.ok(!detail.includes('Asked by') && !detail.includes('parano1dworld.com'), '15 Dec (owner): History doesn’t name the site that asked; the approval did');
     assert.ok(!detail.includes('abababab'), 'the txid is folded under Technical details');
-    await page.locator('#modal #stake-estimate').waitFor();
-    assert.match(await page.locator('#modal #stake-rewards').innerText(), /Nothing to claim[\s\S]*NOID from the fund: 4341\.069594 · 2 payouts/);
+    await page.locator('#modal #stake-rewards').waitFor();
+    assert.match(await page.locator('#modal #stake-rewards').innerText(), /NOID from the fund: 4341\.069594 · 2 payouts/);
+    assert.match(await page.locator('#modal').innerText(), /Nothing to claim/);
     await page.screenshot({ path: path.join(output, 'stake-history.png') });
-    checks.push('History: a stake card (Staked 230 No One, Amount staked first, Locked at #N … Unlocks #M with a bar, days left, your wallet, no early unlock, asked by, rewards); IDs under Technical details');
+    checks.push('History: a stake card (Staked 230 No One, Amount staked first, Locked at #N … Unlocks #M with a bar, days left, your wallet, no early unlock, no site line, rewards); IDs under Technical details');
     // 15 Dec: a payment from the O1 Network Fund reads "Staking reward"; any other stays "Received".
     await page.evaluate(() => { $('modal').close(); state.receipts = [{ txid: '77'.repeat(32), height: 990, amount: '2.170977', verified: true, direction: 'received' }, { txid: '88'.repeat(32), height: 980, amount: '1.000000', verified: true, direction: 'received' }];
       state.staking_rewards = ['77'.repeat(32)]; showHistory(); });

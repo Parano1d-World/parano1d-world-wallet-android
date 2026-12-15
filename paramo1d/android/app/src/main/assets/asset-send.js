@@ -50,36 +50,30 @@ const AssetSendUI = (() => {
    *  and time left. A start this phone didn't sign is taken from the program's 7/30/90-day terms and marked "(about)".
    *  For ONE, the fund's payouts and the estimated reward follow. Blocks are about 30 s apart. */
   function stakedSection(assetId) {
-    const d = assetState?.data, tip = Number(d?.holdings?.height || state?.chain?.height || 0);
-    const byBlock = new Map();
-    for (const i of d?.holdings?.items || []) {
-      if (i.type !== 'token' || i.asset_id !== assetId || !(Number(i.unlock_height || 0) > tip)) continue;
-      const at = Number(i.unlock_height); let u = 0n; try { u = BigInt(i.units || '0'); } catch { }
-      byBlock.set(at, (byBlock.get(at) || 0n) + u);
-    }
-    if (!byBlock.size) return '';
-    const signed = new Map((state?.stakes || []).map(k => [Number(k.unlock_height), k]));
+    const { tip, locks } = stakeLocks(assetId);
+    if (!locks.length) return '';
     const name = assetId === ONE_ASSET ? 'No One' : '';
-    const cards = [...byBlock.entries()].sort((a, b) => a[0] - b[0]).map(([at, units]) => {
-      const k = signed.get(at), known = Number(k?.locked_height || 0);
-      const start = known ? { from: known, about: false } : stakeStart(at, tip);
+    const cards = locks.map(({ at, units, from, about }) => {
       const left = Math.max(0, at - tip), days = Math.round(left * 30 / 86400);
       const when = new Date(Date.now() + left * 30000).toLocaleDateString((window.P1WI18N?.lang || 'en'), { day: 'numeric', month: 'short' });
-      const share = start.from && at > start.from ? Math.min(1, Math.max(0, (tip - start.from) / (at - start.from))) : null;
+      const share = from && at > from ? Math.min(1, Math.max(0, (tip - from) / (at - from))) : null;
       const amount = `${micro(String(units))}${name ? ` ${name}` : ''}`;
       return element('div', { class: 'staked-row stake-card', 'data-unlock': String(at) },
         element('div', { class: 'stake-head' }, element('span', { class: 'stake-icon', 'aria-hidden': 'true' }, icon('lock')),
           element('strong', { text: hideBalances ? 'Staked' : `${amount} staked` })),
-        start.from ? element('small', { class: 'card-note stake-period', text: start.about ? `${lockPeriod(at - start.from)} (about)` : lockPeriod(at - start.from) }) : '',
+        from ? element('small', { class: 'card-note stake-period', text: about ? `${lockPeriod(at - from)} (about)` : lockPeriod(at - from) }) : '',
         share == null ? '' : element('small', { class: 'card-note stake-pct', text: `${Math.round(share * 100)}% done` }),
         share == null ? '' : stakeBar(share),
         element('div', { class: 'stake-blocks' },
-          element('span', { text: start.from ? (start.about ? `Started #${start.from.toLocaleString('en-US')} (about)` : `Started #${start.from.toLocaleString('en-US')}`) : '' }),
+          element('span', { text: from ? (about ? `Started #${from.toLocaleString('en-US')} (about)` : `Started #${from.toLocaleString('en-US')}`) : '' }),
           element('span', { text: `Unlocks #${at.toLocaleString('en-US')}` })),
         element('small', { class: 'card-note', text: days === 1 ? `About 1 day left · unlocks about ${when}` : days > 1 ? `About ${days} days left · unlocks about ${when}` : `Unlocks about ${when}` }));
     });
-    return element('section', { class: 'staked-section', id: 'staked-section' }, element('span', { class: 'eyebrow', text: 'STAKED' }), ...cards,
-      assetId === ONE_ASSET && typeof stakeRewardsBlock === 'function' ? stakeRewardsBlock() : '');
+    const note = element('p', { class: 'card-note', id: 'stake-auto-unlock', text: 'Unlocks by itself at its unlock block. Nothing to claim.' });
+    // 15 Dec (handoff-all-1215-staking-estimate-big-number): each stake's estimate, a total card after the last one,
+    // then the fund's payouts; filled in once the explorer answers.
+    fillStakeRewards(cards, cards[cards.length - 1], assetId, true);
+    return element('section', { class: 'staked-section', id: 'staked-section' }, element('span', { class: 'eyebrow', text: 'STAKED' }), ...cards, note);
   }
 
   let reviewButton = null;
@@ -165,9 +159,9 @@ const AssetSendUI = (() => {
     const fee = reviewed.review?.fee_micronoid;
     const deadline = Date.now() + (reviewed.expires_in_ms || 60000);
     // 15 Dec (website handoff): the estimated reward for this lock, when the explorer can give one; nothing otherwise.
-    const preview = element('p', { class: 'card-note', id: 'stake-preview-estimate', hidden: true });
+    const preview = element('div', { id: 'stake-preview-estimate', hidden: true });
     if (request.asset_id === ONE_ASSET && !hideBalances) native('staking_info', { preview_units: String(request.units), preview_blocks: Math.max(0, at - Number(reviewed.candidate_height || tip)) })
-      .then(info => { const text = stakeEstimateText(info?.preview_est_daily_micro, info?.preview_share_pct, info?.avg_daily_micro); if (text) { preview.textContent = text; preview.hidden = false; } }).catch(() => { });
+      .then(info => { const shown = stakeEstimate(info?.preview_est_daily_micro, info?.preview_share_pct, info?.avg_daily_micro, 'stake-preview-value'); if (shown) { preview.replaceChildren(shown); preview.hidden = false; } }).catch(() => { });
     const check = element('input', { type: 'checkbox', id: 'stake-confirm' });
     // 15 Dec (owner, as iOS 104): staked tokens never leave the wallet, so no last-4 step; the switch plus the screen
     // lock approve it, and the key passphrase is still asked when one is set.

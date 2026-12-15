@@ -76,3 +76,28 @@
 .send-usd-line{display:block;margin-top:4px}
 .staked-section{margin:10px 0;border:1px solid var(--line);border-radius:14px;padding:10px 12px;background:var(--surface)}
 .staked-row{padding:6px 0;border-top:1px solid var(--line)}.staked-row:first-of-type{border-top:0}
+
+/* 15 Dec (owner): the estimated reward is the number to glance at */
+.stake-estimate{margin:8px 0 10px;padding:12px 14px;border-radius:14px;background:color-mix(in srgb,var(--green) 12%,transparent);border:1px solid color-mix(in srgb,var(--green) 40%,transparent)}
+.stake-estimate .eyebrow{display:block;margin-bottom:2px}
+.stake-estimate-line{display:flex;align-items:baseline;gap:6px;flex-wrap:wrap}
+.stake-estimate-value{font-size:28px;line-height:1.15;font-weight:800;color:color-mix(in srgb,var(--green) 72%,var(--ink));font-variant-numeric:tabular-nums}
+.stake-estimate-unit{font-size:16px;font-weight:600;color:var(--ink)}
+.stake-estimate .card-note{margin:6px 0 0}
+
+/* 15 Dec (handoff-all-1215-staking-estimate-big-number): each stake's estimate row and the total card */
+.stake-est-row{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:10px;padding:9px 10px;border-radius:10px;background:color-mix(in srgb,var(--green) 10%,transparent)}
+.stake-est-left{display:flex;align-items:baseline;gap:6px;min-width:0;flex-wrap:wrap}
+.stake-est-icon{display:inline-flex;align-self:center;color:color-mix(in srgb,var(--green) 72%,var(--ink))}.stake-est-icon .icon{width:16px;height:16px}
+.stake-est-daily{font-size:17px;font-weight:800;color:color-mix(in srgb,var(--green) 72%,var(--ink));font-variant-numeric:tabular-nums}
+.stake-est-left small,.stake-est-right small{color:var(--muted);font-size:12px}
+.stake-est-right{display:flex;flex-direction:column;align-items:flex-end;text-align:right;flex:none}
+.stake-est-by{font-size:14px;font-weight:700;font-variant-numeric:tabular-nums}
+.stake-total-card{margin:4px 0 10px;padding:14px 16px;border-radius:16px;background:#5fe39a;color:#06281a}
+.stake-total-head{display:flex;justify-content:space-between;font-size:11px;font-weight:700;letter-spacing:.08em;opacity:.85}
+.stake-total-line{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;margin-top:4px}
+.stake-total-value{font-size:34px;line-height:1.1;font-weight:900;font-variant-numeric:tabular-nums}
+.stake-total-line span{font-size:16px;font-weight:700}
+.stake-total-by{display:flex;align-items:center;gap:6px;margin-top:6px;font-weight:600}.stake-total-by .icon{width:16px;height:16px}
+.stake-total-note{margin:8px 0 0;font-size:12px;line-height:1.4;opacity:.8}
+.stake-total-by .stake-est-icon{color:inherit}
