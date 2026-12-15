@@ -117,6 +117,15 @@ async function extras(page) {
     done = (await calls(page, 'wallet_link_request_done')).at(-1);
     assert.equal(done.id, 'r2'); assert.equal(done.txid, undefined, 'closing the review answers no');
     checks.push('A site’s token/NFT transfer opens the wallet’s own review (“Requested by <site>”, red warning, last 4 characters typed); approve returns only the txid, closing answers no');
+    // 15 Dec (iOS 104 asks): a site's plain transfer to this same wallet. Android already refuses it before any plan
+    // (it would only cost a fee), so it can never stand in for a stake; a stake is a lock_token request.
+    const before = (await calls(page, 'asset_send_prepare')).length;
+    await page.evaluate(() => { testState.wallet_link.request = { id: 'r3', origin: 'https://parano1dworld.com', host: 'parano1dworld.com', verified: true, request: { action: 'transfer_token', asset_id: 'ab'.repeat(32), units: '1000000', recipient: state.profile.address } }; paramo1dUpdate(JSON.parse(JSON.stringify(testState))); });
+    await page.waitForFunction(() => testCalls.filter(c => c.op === 'wallet_link_request_done').length === 3);
+    done = (await calls(page, 'wallet_link_request_done')).at(-1);
+    assert.equal(done.id, 'r3'); assert.equal(done.txid, undefined, 'the site gets a no');
+    assert.equal((await calls(page, 'asset_send_prepare')).length, before, 'nothing planned');
+    checks.push('A site’s plain transfer to this same wallet is refused before any plan (a stake must be a lock_token request)');
 
     await page.evaluate(() => { window.testOrigin = 'https://parano1dworld-evil.com'; WalletLinkUI.open('x'); });
     await page.locator('.wl-warning').first().waitFor();

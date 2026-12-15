@@ -187,6 +187,7 @@ final class WalletAlerts {
         long height = holdings.optLong("height");
         JSONArray items = holdings.optJSONArray("items");
         if (height <= 0 || items == null) return;
+        stakeUnlocks(context, owner, items, height, appVisible);
         Map<String, BigInteger> tokens = new HashMap<>();
         Set<String> nfts = new HashSet<>();
         for (int i = 0; i < items.length(); i++) {
@@ -261,6 +262,55 @@ final class WalletAlerts {
         }
         // Remember names of what's held now, so an NFT that leaves can still be named.
         try { JSONObject names = new JSONObject(); for (String id : nfts) { JSONObject item = byKey.get(id); if (item != null) names.put(id, nftLabel(context, item)); } prefs(context).edit().putString("nft-labels-" + owner, names.toString()).apply(); } catch (Exception ignored) { }
+    }
+    static final String ONE_ASSET = "d39e112bd3b6fb5bc3d26e9a32676a888850d11de25c8390cd8b5a18e7de4eb8";
+    /**
+     * 15 Dec (website handoff): a stake unlocks by itself at its unlock block; nothing is claimed. Once the phone's
+     * verified holdings reach that block, "Staked No One unlocked" fires once. A result from an older block is ignored.
+     */
+    static void stakeUnlocks(Context context, String owner, JSONArray items, long height, boolean appVisible) {
+        try {
+            String heightKey = "stake-locks-height-" + owner, key = "stake-locks-" + owner;
+            if (height < prefs(context).getLong(heightKey, 0)) return;
+            String saved = prefs(context).getString(key, null);
+            JSONObject now = StakingInfo.lockedOutputs(items, owner, height);
+            prefs(context).edit().putLong(heightKey, height).putString(key, now.toString()).apply();
+            if (saved == null || !on(context, TOKENS_IN)) return;
+            boolean hide = WatchPolicy.hideBalances(context);
+            for (JSONObject o : StakingInfo.opened(new JSONObject(saved), height)) {
+                String asset = o.getString("asset_id"), name = ONE_ASSET.equals(asset) ? "No One" : cachedTokenName(context, items, asset);
+                long at = o.getLong("unlock_height");
+                BigInteger units = new BigInteger(o.getString("units"));
+                String what = hide ? name : (ONE_ASSET.equals(asset) ? noid(units) : String.format(java.util.Locale.US, "%,d", units)) + " " + name; // ONE has 6 decimals
+                post(context, "stake-unlocked-" + asset + "-" + at, "Staked " + name + " unlocked",
+                    what + " can be sent again · unlocked at block " + block(at) + ". Nothing to claim.", appVisible);
+            }
+        } catch (Exception ignored) { }
+    }
+    /** 15 Dec: "Staking reward received" for each new payout from the O1 Network Fund (not on the first look). */
+    static void stakingRewards(Context context, String owner, JSONObject info, boolean appVisible) {
+        try {
+            String key = "staking-payouts-" + owner, saved = prefs(context).getString(key, null);
+            java.util.Set<String> seen = null;
+            if (saved != null) { seen = new java.util.HashSet<>(); JSONArray a = new JSONArray(saved); for (int i = 0; i < a.length(); i++) seen.add(a.getString(i)); }
+            java.util.Set<String> keep = new java.util.TreeSet<>(StakingInfo.txids(info)); if (seen != null) keep.addAll(seen);
+            java.util.List<String> trimmed = new java.util.ArrayList<>(keep); while (trimmed.size() > 200) trimmed.remove(0);
+            prefs(context).edit().putString(key, new JSONArray(trimmed).toString()).putString("staking-info-" + owner, info.toString()).apply();
+            if (!on(context, BALANCE)) return;
+            boolean hide = WatchPolicy.hideBalances(context); int shown = 0;
+            for (JSONObject r : StakingInfo.newPayouts(seen, info)) {
+                if (shown++ >= 3) break;
+                post(context, "staking-reward-" + r.getString("txid"), "Staking reward received",
+                    (hide ? "From the O1 Network Fund" : "+" + noid(new BigInteger(r.getString("amount_micro"))) + " NOID from the O1 Network Fund") + " · block " + block(r.optLong("height")) + ".", appVisible);
+            }
+        } catch (Exception ignored) { }
+    }
+    /** The last saved staking details for this wallet, or null. */
+    static JSONObject savedStakingInfo(Context context, String owner) {
+        try { String s = prefs(context).getString("staking-info-" + owner, null); return s == null ? null : new JSONObject(s); } catch (Exception e) { return null; }
+    }
+    static JSONArray rewardTxids(Context context, String owner) {
+        try { return new JSONArray(prefs(context).getString("staking-payouts-" + owner, "[]")); } catch (Exception e) { return new JSONArray(); }
     }
     private static String cachedTokenName(Context context, JSONArray items, String assetId) {
         for (int i = 0; i < items.length(); i++) { JSONObject item = items.optJSONObject(i); if (item != null && assetId.equals(item.optString("asset_id"))) { String name = cachedName(context, item.optString("metadata_hash")); if (name != null) return name; } }

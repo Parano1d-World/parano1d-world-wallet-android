@@ -1181,9 +1181,12 @@ public final class MainActivity extends Activity {
                         // characters of the recipient typed on the review.
                         boolean siteAsked = request.optBoolean("site_request") || WalletLinkHub.requestFor(request.optString("confirmed_to"));
                         boolean sealedKey = store != null && store.sealed();
-                        if (siteAsked && !sealedKey) {
+                        // 15 Dec (owner, as iOS 104): nothing leaves the wallet when the tokens stay at this wallet's own
+                        // address (a stake, or a plain move to itself; AssetSend checks confirmed_to is the reviewed
+                        // recipient), so the "I understand" switch plus the screen lock approve it without the last 4.
+                        if (SiteApproval.needsLast4(siteAsked, sealedKey, request.optString("confirmed_to"), ownerAddress())) {
                             String to = request.optString("confirmed_to"), typed = request.optString("typed_last4").trim();
-                            if (to.length() < 4 || !typed.equalsIgnoreCase(to.substring(to.length() - 4))) throw new Exception("Type the last 4 characters of the address it goes to.");
+                            if (!SiteApproval.last4Matches(to, typed)) throw new Exception("Type the last 4 characters of the address it goes to.");
                         }
                         confirmUser("Send this token or NFT");
                         if (siteAsked && sealedKey && !passphraseEveryApproval()) confirmPassphrase("Send a transfer a website asked for");
@@ -1400,6 +1403,22 @@ public final class MainActivity extends Activity {
                         catch (java.util.concurrent.RejectedExecutionException busy) { giftChecking = false; reply(id, failure(new Exception("Busy. Try again in a moment."))); }
                         return;
                     }
+                    if (op.equals("staking_info")) {
+                        // 15 Dec (website handoff): fund payouts and the estimated reward for this wallet's ONE stakes, from the
+                        // public explorer (like a gift card's balance: not in Parano1d mode, with App VPN on, or with address
+                        // lookups off). Nothing is claimed; a stake unlocks by itself.
+                        if (data.optBoolean("paranoid_mode") || routeOn() || !privacyAllows("server_lookups"))
+                            throw new Exception("Staking rewards are checked through the public explorer, which is off in Parano1d mode, while App VPN is on, and when address lookups are off.");
+                        final String owner = ownerAddress();
+                        final String previewUnits = request.optString("preview_units").matches("\\d{1,30}") ? request.optString("preview_units") : null;
+                        final long previewBlocks = request.optLong("preview_blocks");
+                        try { assetWorker.execute(() -> { try {
+                            JSONObject info = fetchStaking(owner);
+                            reply(id, success(StakingInfo.withEstimate(info, previewUnits, previewBlocks)));
+                        } catch (Exception failed) { reply(id, failure(new Exception("Staking details are unavailable right now. Try again later."))); } }); }
+                        catch (java.util.concurrent.RejectedExecutionException busy) { reply(id, failure(new Exception("Busy. Try again in a moment."))); }
+                        return;
+                    }
                     if (AssetIndex.OPS.contains(op)) {
                         // Privacy level (iOS 68): token and NFT details and pictures come from tradedata.parano1d.org.
                         if ((op.equals("asset_media") || op.equals("asset_image") || op.equals("asset_save") || op.equals("asset_profile_picture") || op.equals("asset_wallpaper") || op.equals("asset_share"))
@@ -1416,6 +1435,7 @@ public final class MainActivity extends Activity {
                             if (op.equals("assets")) SpeedHealth.record(application, "assets", android.os.SystemClock.elapsedRealtime() - began, true, null);
                             if (op.equals("assets")) WalletAlerts.observeAssets(application, owner, answer.optJSONObject("holdings"), visible);
                             reply(id, success(answer));
+                            if (op.equals("assets") && !tunnel) refreshStakingQuietly(owner, answer.optJSONObject("holdings"));
                         } catch (Exception failed) { reply(id, failure(failed)); } }); }
                         catch (java.util.concurrent.RejectedExecutionException busy) { reply(id, failure(new Exception("Loading artwork. Try again in a moment."))); }
                         return;
@@ -1538,7 +1558,8 @@ public final class MainActivity extends Activity {
             if (inputs != null) { JSONArray used = new JSONArray(); for (int k = 0; k < inputs.length() && k < 600; k++) { JSONObject x = inputs.optJSONObject(k); if (x != null && x.has("creation_id")) used.put(x.optLong("slot_index") + ":" + x.get("creation_id")); } entry.put("coins_used", used); }
             pending.put(entry); }
         result.put("prepared_payments", pending);
-        try { JSONArray stakes = data.optJSONArray("stakes"), mine = new JSONArray(); String me = stakes == null || stakes.length() == 0 ? "" : ownerAddress(); for (int i = 0; stakes != null && i < stakes.length(); i++) if (me.equals(stakes.getJSONObject(i).optString("owner"))) mine.put(stakes.getJSONObject(i)); result.put("stakes", mine); } catch (Exception noWallet) { result.put("stakes", new JSONArray()); } // 14 Dec: stake history cards, this wallet's own
+        try { JSONArray stakes = data.optJSONArray("stakes"), mine = new JSONArray(); String me = stakes == null || stakes.length() == 0 ? "" : ownerAddress(); for (int i = 0; stakes != null && i < stakes.length(); i++) if (me.equals(stakes.getJSONObject(i).optString("owner"))) mine.put(stakes.getJSONObject(i)); result.put("stakes", mine); } catch (Exception noWallet) { result.put("stakes", new JSONArray()); }
+        try { result.put("staking_rewards", application == null ? new JSONArray() : WalletAlerts.rewardTxids(application, ownerAddress())); } catch (Exception noWallet) { result.put("staking_rewards", new JSONArray()); } // 15 Dec: fund payouts → "Staking reward" // 14 Dec: stake history cards, this wallet's own
         if (data.optJSONObject("other_balances") != null && !data.optBoolean("paranoid_mode")) result.put("other_balances", data.getJSONObject("other_balances"));
         if (data.optJSONObject("saved_balances") != null) result.put("saved_balances", data.getJSONObject("saved_balances"));
         if (WALLET_LINK && WalletLinkHub.host != null) result.put("wallet_link", WalletLinkHub.view()); // internal edition only // peer review 8 Dec: encrypted, not WebView storage
@@ -2501,6 +2522,26 @@ public final class MainActivity extends Activity {
         catch (Exception unavailable) { throw new Exception("History sources aren't answering right now (Parano1d World node and NOID Scan). Try again later."); }
         if (!address.equals(result.optString("address"))) throw new Exception("Explorer returned a different address.");
         return result;
+    }
+    /** 15 Dec: this wallet's staking details, checked, saved, and any new fund payout alerted ("Staking reward received"). */
+    private static JSONObject fetchStaking(String owner) throws Exception {
+        JSONObject info = StakingInfo.combine(explorerJson(StakingInfo.PROGRAM_URL), explorerJson(StakingInfo.walletUrl(owner)), owner, System.currentTimeMillis());
+        if (application != null) WalletAlerts.stakingRewards(application, owner, info, visible);
+        lastStakingCheck = System.currentTimeMillis();
+        return info;
+    }
+    private static volatile long lastStakingCheck;
+    /** After the holdings load: every 30 minutes at most, only for a wallet that holds ONE stakes or has had fund payouts,
+     *  and only where explorer lookups are allowed. Failures are silent (the stake card asks again when opened). */
+    private static void refreshStakingQuietly(String owner, JSONObject holdings) {
+        try {
+            if (System.currentTimeMillis() - lastStakingCheck < 30 * 60_000L || data == null) return;
+            if (data.optBoolean("paranoid_mode") || routeOn() || !privacyAllows("server_lookups")) return;
+            boolean staking = WalletAlerts.rewardTxids(application, owner).length() > 0;
+            JSONArray items = holdings == null ? null : holdings.optJSONArray("items");
+            for (int i = 0; !staking && items != null && i < items.length(); i++) { JSONObject t = items.optJSONObject(i); if (t != null && WalletAlerts.ONE_ASSET.equals(t.optString("asset_id")) && t.optLong("unlock_height") > 0) staking = true; }
+            if (staking) fetchStaking(owner);
+        } catch (Exception ignored) { lastStakingCheck = System.currentTimeMillis(); }
     }
     private static JSONObject explorerJson(String url) throws Exception {
         ParanoidNetwork.require(url); // iOS 61: no address or transaction lookups on servers in Parano1d mode

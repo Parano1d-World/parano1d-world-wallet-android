@@ -616,6 +616,35 @@ function lockPeriod(blocks) { const days = Math.round(blocks * 30 / 86400); retu
 function stakeBar(share) {
   return element('div', { class: 'stake-bar', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(Math.round(share * 100)) }, element('i', { style: `width:${(share * 100).toFixed(1)}%` }));
 }
+/** 15 Dec (website handoff): a stake's start block when this phone didn't sign it: the program's 7, 30 or 90-day terms
+ *  (unlock = start + 1 + days × 2,880 + 32), the shortest one that started at or before the verified block. */
+function stakeStart(unlock, tip) {
+  for (const days of [7, 30, 90]) { const from = unlock - days * 2880 - 33; if (from > 0 && from <= tip) return { from, about: true }; }
+  return { from: 0, about: true };
+}
+/** "Estimated ≈ 0.8294 NOID a day · …" (the website's wording), or null when there is nothing to estimate. */
+function stakeEstimateText(est, share, avg) {
+  if (!est || !share || !avg) return null;
+  return `Estimated ≈ ${fourDigits(micro(est))} NOID a day · ${share}% of all staked weight × the fund’s recent average of ${fourDigits(micro(avg))} NOID a day. An estimate, not a promise: the fund decides each payout.`;
+}
+/** 15 Dec: fund payouts received and the estimated reward, filled in once the explorer answers. Rewards come in NOID
+ *  from the O1 Network Fund straight to this wallet; nothing is claimed, and a stake unlocks by itself. */
+function stakeRewardsBlock() {
+  const box = element('section', { class: 'stake-rewards', id: 'stake-rewards' }, element('span', { class: 'eyebrow', text: 'REWARDS' }),
+    element('p', { class: 'card-note', id: 'stake-auto-unlock', text: 'Unlocks by itself at its unlock block. Nothing to claim.' }));
+  native('staking_info', {}).then(info => {
+    const pay = info?.payouts || {}, recent = pay.recent || [], count = Number(pay.count || 0);
+    if (count > 0) box.append(element('p', { id: 'stake-payouts', text: hideBalances ? (count === 1 ? 'NOID from the fund · 1 payout' : `NOID from the fund · ${count} payouts`)
+      : count === 1 ? `NOID from the fund: ${micro(pay.total_micro)} · 1 payout` : `NOID from the fund: ${micro(pay.total_micro)} · ${count} payouts` }));
+    else box.append(element('p', { class: 'card-note', id: 'stake-payouts', text: 'No payouts from the fund yet. They come in NOID, about once a day, once they reach 0.05 NOID.' }));
+    for (const r of recent.slice(0, 5)) box.append(element('button', { class: 'receipt-row compact-row stake-payout', 'data-txid': r.txid, onclick: () => run(null, () => native('explorer_tx', { txid: r.txid })) },
+      element('span', { class: 'compact-main' }, element('strong', { text: 'Staking reward' }), element('small', { text: `Block ${Number(r.height).toLocaleString('en-US')}` })),
+      element('span', { class: 'compact-side' }, element('span', { class: 'compact-amount amount-in', text: hideBalances ? '••••' : `+${micro(r.amount_micro)} NOID` }))));
+    const text = stakeEstimateText(info?.est_daily_micro, info?.share_pct, info?.avg_daily_micro);
+    if (text && !hideBalances) box.append(element('p', { class: 'card-note', id: 'stake-estimate', text }));
+  }).catch(failed => box.append(element('p', { class: 'card-note', id: 'stake-rewards-off', text: String(failed?.message || failed || '') })));
+  return box;
+}
 function showStake(k) {
   const name = tokenName(k.asset_id), p = stakeProgress(k);
   modal('Stake', [
@@ -632,7 +661,8 @@ function showStake(k) {
     element('details', { class: 'advanced-settings', id: 'stake-technical' }, element('summary', { text: 'Technical details' }),
       element('div', { class: 'review-row column' }, element('span', { text: 'Token ID' }), element('span', { class: 'code', text: k.asset_id })),
       element('div', { class: 'review-row column' }, element('span', { text: 'Transaction' }), element('span', { class: 'code', text: k.txid })),
-      element('button', { class: 'text-button', text: 'View in explorer', onclick: () => run(null, () => native('explorer_tx', { txid: k.txid })) }))], 'HISTORY');
+      element('button', { class: 'text-button', text: 'View in explorer', onclick: () => run(null, () => native('explorer_tx', { txid: k.txid })) })),
+    k.asset_id === ONE_TOKEN ? stakeRewardsBlock() : ''], 'HISTORY');
 }
 function sendRow(p, o) {
   return element('button', { class: `receipt-row send-row${o.tag ? ` tag-${o.tag}` : ''}`, 'data-txid': p.txid, onclick: () => p.txid && showPaymentStatus(p, o) },
@@ -728,7 +758,8 @@ function compactRow(e) {
   } else {
     const r = e.r; txid = r.txid;
     const amt = r.amount || (state.prepared_payments || []).find(p => p.txid === r.txid)?.amount;
-    title = group === 'received' ? 'Received' : 'Sent';
+    // 15 Dec: a payment from the O1 Network Fund is a staking reward.
+    title = group === 'received' ? ((state?.staking_rewards || []).includes(r.txid) ? 'Staking reward' : 'Received') : 'Sent';
     if (amt) { amount = hideBalances ? '••••' : group === 'received' ? `+${amt} NOID` : `−${amt} NOID`; amountClass = group === 'received' ? ' amount-in' : ''; }
     open = () => showReceipt(r);
   }
@@ -1544,7 +1575,8 @@ function assetView() {
     let unlock = 0n; try { unlock = BigInt(t.unlock_height || '0'); } catch { }
     const locked = unlock > tip, next = locked && (!prev?.next_unlock || unlock < BigInt(prev.next_unlock)) ? String(unlock) : prev?.next_unlock || '';
     tokenTotals.set(t.asset_id, { ...t, units: String(BigInt(prev?.units || '0') + u), available: String(BigInt(prev?.available ?? '0') + (locked ? 0n : u)),
-      locked: String(BigInt(prev?.locked || '0') + (locked ? u : 0n)), next_unlock: next });
+      locked: String(BigInt(prev?.locked || '0') + (locked ? u : 0n)), next_unlock: next,
+      lock_heights: locked ? [...new Set([...(prev?.lock_heights || []), String(unlock)])] : prev?.lock_heights || [] });
   }
   return { nfts, listed, tokens: [...tokenTotals.values()], collections: [...collections.values()], floors, prices, height: d.holdings?.height };
 }
@@ -1553,6 +1585,9 @@ function lockedLine(t, height) {
   // 15 Dec (owner): short, so the row doesn't wrap to three lines: "230 locked · unlocks ~Dec 21". The block is on the token screen.
   const at = Number(t.next_unlock || 0), left = Math.max(0, at - Number(height || 0));
   const when = new Date(Date.now() + left * 30000).toLocaleDateString((window.P1WI18N?.lang || 'en'), { day: 'numeric', month: 'short' });
+  // 15 Dec (iOS 104): several stakes show the total and the NEXT unlock: "680 locked in 3 stakes · next ~Dec 22".
+  const count = (t.lock_heights || []).length;
+  if (count > 1) return hideBalances ? `Part locked · next unlock ~${when}` : `${shortUnits(t.locked)} locked in ${count} stakes · next ~${when}`;
   return hideBalances ? `Part locked · unlocks ~${when}` : `${shortUnits(t.locked)} locked · unlocks ~${when}`;
 }
 /** Whole tokens without trailing zeros ("230", "12.5"), for short lines. */

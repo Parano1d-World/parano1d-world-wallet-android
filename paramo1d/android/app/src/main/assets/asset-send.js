@@ -45,25 +45,41 @@ const AssetSendUI = (() => {
       element('p', { class: 'card-note', text: 'Your phone plans this transfer from its own verified State, checks peers’ pending transactions, and shows the exact review before anything is signed.' }), go], 'SEND');
   }
 
-  /** 15 Dec (iOS 103): the token's "Staked" section: each locked amount from this phone's verified holdings, with its
-   *  unlock block, time left and progress (blocks are about 30 s apart). */
+  /** 15 Dec (iOS 103/104): the token's "Staked" section: one card per stake from this phone's verified holdings (outputs
+   *  with the same unlock block add up), soonest first: amount, lock period, % done with a bar, start and unlock blocks,
+   *  and time left. A start this phone didn't sign is taken from the program's 7/30/90-day terms and marked "(about)".
+   *  For ONE, the fund's payouts and the estimated reward follow. Blocks are about 30 s apart. */
   function stakedSection(assetId) {
     const d = assetState?.data, tip = Number(d?.holdings?.height || state?.chain?.height || 0);
-    const locks = (d?.holdings?.items || []).filter(i => i.type === 'token' && i.asset_id === assetId && Number(i.unlock_height || 0) > tip)
-      .sort((a, b) => Number(a.unlock_height) - Number(b.unlock_height));
-    if (!locks.length) return '';
+    const byBlock = new Map();
+    for (const i of d?.holdings?.items || []) {
+      if (i.type !== 'token' || i.asset_id !== assetId || !(Number(i.unlock_height || 0) > tip)) continue;
+      const at = Number(i.unlock_height); let u = 0n; try { u = BigInt(i.units || '0'); } catch { }
+      byBlock.set(at, (byBlock.get(at) || 0n) + u);
+    }
+    if (!byBlock.size) return '';
     const signed = new Map((state?.stakes || []).map(k => [Number(k.unlock_height), k]));
-    return element('section', { class: 'staked-section', id: 'staked-section' }, element('span', { class: 'eyebrow', text: 'STAKED' }),
-      ...locks.map(l => {
-        const at = Number(l.unlock_height), left = Math.max(0, at - tip), days = Math.round(left * 30 / 86400);
-        const when = new Date(Date.now() + left * 30000).toLocaleDateString((window.P1WI18N?.lang || 'en'), { day: 'numeric', month: 'short' });
-        const k = signed.get(at), from = Number(k?.locked_height || 0);
-        const share = from && at > from ? Math.min(1, Math.max(0, (tip - from) / (at - from))) : null;
-        return element('div', { class: 'staked-row' },
-          element('div', { class: 'review-row' }, element('strong', { text: hideBalances ? 'Staked' : `${micro(l.units)} staked` }), element('span', { text: `Unlocks #${at.toLocaleString('en-US')}` })),
-          element('small', { class: 'card-note', text: days === 1 ? `About 1 day left · unlocks about ${when}` : days > 1 ? `About ${days} days left · unlocks about ${when}` : `Unlocks about ${when}` }),
-          share == null ? '' : stakeBar(share));
-      }));
+    const name = assetId === ONE_ASSET ? 'No One' : '';
+    const cards = [...byBlock.entries()].sort((a, b) => a[0] - b[0]).map(([at, units]) => {
+      const k = signed.get(at), known = Number(k?.locked_height || 0);
+      const start = known ? { from: known, about: false } : stakeStart(at, tip);
+      const left = Math.max(0, at - tip), days = Math.round(left * 30 / 86400);
+      const when = new Date(Date.now() + left * 30000).toLocaleDateString((window.P1WI18N?.lang || 'en'), { day: 'numeric', month: 'short' });
+      const share = start.from && at > start.from ? Math.min(1, Math.max(0, (tip - start.from) / (at - start.from))) : null;
+      const amount = `${micro(String(units))}${name ? ` ${name}` : ''}`;
+      return element('div', { class: 'staked-row stake-card', 'data-unlock': String(at) },
+        element('div', { class: 'stake-head' }, element('span', { class: 'stake-icon', 'aria-hidden': 'true' }, icon('lock')),
+          element('strong', { text: hideBalances ? 'Staked' : `${amount} staked` })),
+        start.from ? element('small', { class: 'card-note stake-period', text: start.about ? `${lockPeriod(at - start.from)} (about)` : lockPeriod(at - start.from) }) : '',
+        share == null ? '' : element('small', { class: 'card-note stake-pct', text: `${Math.round(share * 100)}% done` }),
+        share == null ? '' : stakeBar(share),
+        element('div', { class: 'stake-blocks' },
+          element('span', { text: start.from ? (start.about ? `Started #${start.from.toLocaleString('en-US')} (about)` : `Started #${start.from.toLocaleString('en-US')}`) : '' }),
+          element('span', { text: `Unlocks #${at.toLocaleString('en-US')}` })),
+        element('small', { class: 'card-note', text: days === 1 ? `About 1 day left · unlocks about ${when}` : days > 1 ? `About ${days} days left · unlocks about ${when}` : `Unlocks about ${when}` }));
+    });
+    return element('section', { class: 'staked-section', id: 'staked-section' }, element('span', { class: 'eyebrow', text: 'STAKED' }), ...cards,
+      assetId === ONE_ASSET && typeof stakeRewardsBlock === 'function' ? stakeRewardsBlock() : '');
   }
 
   let reviewButton = null;
@@ -148,8 +164,14 @@ const AssetSendUI = (() => {
     const when = new Date(Date.now() + blocksLeft * 30000).toLocaleDateString((window.P1WI18N?.lang || 'en'), { day: 'numeric', month: 'short', year: 'numeric' });
     const fee = reviewed.review?.fee_micronoid;
     const deadline = Date.now() + (reviewed.expires_in_ms || 60000);
+    // 15 Dec (website handoff): the estimated reward for this lock, when the explorer can give one; nothing otherwise.
+    const preview = element('p', { class: 'card-note', id: 'stake-preview-estimate', hidden: true });
+    if (request.asset_id === ONE_ASSET && !hideBalances) native('staking_info', { preview_units: String(request.units), preview_blocks: Math.max(0, at - Number(reviewed.candidate_height || tip)) })
+      .then(info => { const text = stakeEstimateText(info?.preview_est_daily_micro, info?.preview_share_pct, info?.avg_daily_micro); if (text) { preview.textContent = text; preview.hidden = false; } }).catch(() => { });
     const check = element('input', { type: 'checkbox', id: 'stake-confirm' });
-    const need4 = !state?.key_passphrase;
+    // 15 Dec (owner, as iOS 104): staked tokens never leave the wallet, so no last-4 step; the switch plus the screen
+    // lock approve it, and the key passphrase is still asked when one is set.
+    const need4 = false;
     const last4 = element('input', { type: 'text', id: 'stake-last4', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', 'aria-label': 'Last 4 characters of your address' });
     const ready = () => check.checked && (!need4 || last4.value.trim().toLowerCase() === me.slice(-4).toLowerCase());
     const timer = element('small', { class: 'card-note' });
@@ -175,12 +197,13 @@ const AssetSendUI = (() => {
       element('div', { class: 'review-row column' }, element('span', { text: 'Unlocks at block' }), element('span', { id: 'stake-block', text: `${at.toLocaleString('en-US')} · about ${when}` })),
       element('div', { class: 'review-row column' }, element('span', { text: 'Stays at' }), element('span', { id: 'stake-owner', text: 'Your own address' }), element('span', { class: 'addr' }, highlightedAddress(me))),
       element('div', { class: 'review-row' }, element('span', { text: 'Early unlock' }), element('strong', { id: 'stake-early', text: 'Not possible' })),
+      preview,
       element('div', { class: 'review-row' }, element('span', { text: 'Network fee' }), element('span', { text: fee ? `${micro(fee)} NOID` : '—' })),
       // 14 Dec (as iOS 98/295): only what the person decides on stays in view; the checked IDs are folded away.
       element('details', { class: 'advanced-settings', id: 'stake-technical' }, element('summary', { text: 'Technical details' }),
         element('div', { class: 'review-row column' }, element('span', { text: 'Token ID' }), element('span', { class: 'code', text: request.asset_id })),
         element('div', { class: 'review-row column' }, element('span', { text: 'Transaction' }), element('span', { class: 'code', text: String(reviewed.review?.txid || '') }))),
-      need4 ? element('label', { class: 'review-row column', for: 'stake-last4' }, element('span', { text: 'Type the last 4 characters of your address' }), last4) : element('p', { class: 'card-note', text: 'You’ll enter your key passphrase to approve.' }),
+      state?.key_passphrase ? element('p', { class: 'card-note', text: 'You’ll enter your key passphrase to approve.' }) : '',
       element('label', { class: 'confirm-row', for: 'stake-confirm' }, check, element('span', { id: 'stake-confirm-text', text: `I understand this ${name} can’t be sent or traded until block ${at.toLocaleString('en-US')}.` })),
       timer, approve,
       element('p', { class: 'card-note', text: 'Checked against your phone’s verified chain: exactly this amount, locked at your own address until that block, and nothing else.' })], 'STAKE');
@@ -196,7 +219,9 @@ const AssetSendUI = (() => {
     const check = element('input', { type: 'checkbox', id: 'asset-confirm' });
     // Rule 4 (11 Dec): a site's transfer needs one more step: the key passphrase (asked by the phone) or, without one,
     // the last 4 characters of the recipient typed here.
-    const need4 = !!siteOpts && !state?.key_passphrase;
+    // 15 Dec (as iOS 104): a site moving tokens to this same wallet skips it too; transfers to anyone else keep it.
+    const own = state.profile?.address || '';
+    const need4 = !!siteOpts && !state?.key_passphrase && !(own && request.recipient === own);
     const last4 = element('input', { type: 'text', id: 'asset-last4', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', 'aria-label': 'Last 4 characters of the address' });
     const ready = () => check.checked && (!need4 || last4.value.trim().toLowerCase() === String(request.recipient).slice(-4).toLowerCase());
     const timer = element('small', { class: 'card-note' });
