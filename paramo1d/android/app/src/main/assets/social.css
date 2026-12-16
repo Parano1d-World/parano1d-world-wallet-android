@@ -124,3 +124,4 @@
 .combine-key::before{content:"";display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:4px}
 .combine-summary{margin:8px 0 0;padding-left:18px;font-size:14px}
 .combine-sections small,.combine-space small{display:block;margin-top:4px}
+.combine-caps{text-transform:uppercase}

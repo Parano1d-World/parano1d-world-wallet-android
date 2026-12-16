@@ -58,7 +58,7 @@ const { bridge, server, output } = require('./ui.test.cjs');
 
     const coins = await page.locator('#combine-coins').innerText();
     assert.equal(await page.locator('.combine-coin.will').count(), 2); assert.equal(await page.locator('.combine-coin.confirming').count(), 1); assert.equal(await page.locator('.combine-coin.later').count(), 1);
-    for (const line of ['2 coins become 1 · frees 1 slot', '1 in a transfer that’s still confirming (left out)', '1 wait for the next combine (504 per transfer)', 'Network fee 0.004200 NOID', 'Will combine', 'Confirming', 'Next round'])
+    for (const line of ['2 coins become 1 · frees 1 slots', '1 in a transfer that’s still confirming (left out)', '1 wait for the next combine (504 per transfer)', 'Network fee 0.004200 NOID', 'Will combine', 'Confirming', 'Next round'])
       assert.ok(coins.includes(line), `coins show "${line}"`);
     const sizes = await page.locator('.combine-coin').evaluateAll(es => es.map(e => parseInt(e.style.getPropertyValue('--d'))));
     assert.ok(sizes[0] > sizes[1] && sizes[1] >= sizes[3], `sized by √amount (${sizes})`);

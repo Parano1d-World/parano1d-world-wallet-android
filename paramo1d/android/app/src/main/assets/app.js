@@ -2532,23 +2532,24 @@ function combineSectionsOf(coins, segments) {
 }
 function combineListText(items) {
   if (items.length === 1) return String(items[0]);
-  return `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`;
+  return `${items.slice(0, -1).join(', ')} ${window.P1WI18N?.t ? window.P1WI18N.t('and') : 'and'} ${items.at(-1)}`;
 }
 function combineSpaceView(space) {
   if (!space) return '';
   const taken = Number(space.active_slot_count || 0), capacity = Number(space.capacity || 0);
   if (!(capacity > 0)) return '';
   const pct = Math.min(100, Number(space.occupancy_bps || 0) / 100);
-  const bar = element('div', { class: 'combine-bar', role: 'img', 'aria-label': `${pct.toFixed(1)}%` }, element('span', { class: 'combine-bar-fill', style: `width:${pct}%` }),
+  const bar = element('div', { class: 'combine-bar', role: 'img', 'aria-label': `Network coin table: ${`${pct.toFixed(1)}%`} full` }, element('span', { class: 'combine-bar-fill', style: `width:${pct}%` }),
     ...[[50, 'mark-50'], [75, 'mark-75'], [90, 'mark-90']].map(([at, cls]) => element('span', { class: `combine-mark ${cls}`, style: `left:${at}%` })));
   return element('section', { class: 'combine-space', id: 'combine-space' },
-    element('div', { class: 'combine-head' }, element('span', { class: 'eyebrow', text: 'NETWORK COIN SPACE' }), element('span', { class: 'combine-live', text: 'Live' })),
+    element('div', { class: 'combine-head' }, element('span', { class: 'eyebrow combine-caps', text: 'Network coin space' }), element('span', { class: 'combine-live', text: 'Live' })),
     element('strong', { id: 'combine-taken', text: `${taken.toLocaleString('en-US')} of ${capacity.toLocaleString('en-US')} slots taken` }),
     element('small', { class: 'card-note', id: 'combine-available', text: `${Math.max(0, capacity - taken).toLocaleString('en-US')} available · verified at block ${Number(space.height || 0).toLocaleString('en-US')}` }),
     bar,
     element('p', { class: 'card-note', text: 'New coins cost 2× the growth fee once the table is 50% full, 4× at 75% and 8× at 90%. Combining adds no coins, so it never pays it.' }));
 }
-function combineGridView(read, coins) {
+function combineGridView(read, coins, pending) {
+  if (!read && pending) return element('p', { class: 'card-note', id: 'combine-grid-checking', text: 'Checking the sections…' });
   if (!read || read.installed === false || !Array.isArray(read.segments)) return element('p', { class: 'card-note', id: 'combine-grid-off', text: 'The section map appears once this phone has installed the verified State (Device node).' });
   const segments = read.segments.map(Number), fold = Math.max(1, Math.ceil(segments.length / 256)), size = Number(read.segment_size || 65536);
   const cells = []; for (let i = 0; i < segments.length; i += fold) cells.push(segments.slice(i, i + fold).reduce((a, b) => a + b, 0) / (size * Math.min(fold, segments.length - i)));
@@ -2558,9 +2559,9 @@ function combineGridView(read, coins) {
   return element('section', { class: 'combine-sections' },
     grid,
     element('small', { class: 'card-note', text: `The network’s coin table in ${cells.length} sections. Darker is fuller; outlined sections hold your coins.` }),
-    sections.length ? element('small', { class: 'card-note', id: 'combine-your-sections', text: sections.length === 1
-      ? `Your ${coins.length} coins are in section ${sections[0]}. Each section holds ${(size * fold).toLocaleString('en-US')} slots.`
-      : `Your ${coins.length} coins are in sections ${combineListText(sections)}. Each section holds ${(size * fold).toLocaleString('en-US')} slots.` }) : '');
+    sections.length ? element('small', { class: 'card-note', id: 'combine-your-sections' },
+      element('span', { text: sections.length === 1 ? `Your ${coins.length} coins are in section ${sections[0]}.` : `Your ${coins.length} coins are in sections ${combineListText(sections)}.` }), ' ',
+      element('span', { text: `Each section holds ${(size * fold).toLocaleString('en-US')} slots.` })) : '');
 }
 function combineCoinsView(plan) {
   const coins = plan?.coins || [], count = Number(plan?.coin_count ?? coins.length);
@@ -2569,12 +2570,12 @@ function combineCoinsView(plan) {
   const shown = coins.slice(0, 48).map(c => element('span', { class: `combine-coin ${c.state === 'used' ? 'will' : c.state === 'confirming' ? 'confirming' : 'later'}`,
     style: `--d:${Math.max(10, Math.round(34 * Math.sqrt((Number(c.amount) || 0) / top)))}px`, title: hideBalances ? '' : `${c.amount} NOID` }));
   const lines = [];
-  if (used) lines.push(element('li', { id: 'combine-merge', text: used === 1 ? '1 coin is already one coin' : used === 2 ? '2 coins become 1 · frees 1 slot' : `${used} coins become 1 · frees ${used - 1} slots` }));
+  if (used) lines.push(element('li', { id: 'combine-merge', text: used === 1 ? '1 coin is already one coin' : `${used} coins become 1 · frees ${used - 1} slots` }));
   if (confirming) lines.push(element('li', { id: 'combine-confirming', text: `${confirming} in a transfer that’s still confirming (left out)` }));
   if (later) lines.push(element('li', { id: 'combine-later', text: `${later} wait for the next combine (504 per transfer)` }));
   if (plan?.fee) lines.push(element('li', { id: 'combine-fee', text: `Network fee ${plan.fee} NOID` }));
   return element('section', { class: 'combine-coins', id: 'combine-coins' },
-    element('span', { class: 'eyebrow', text: 'YOUR COINS' }),
+    element('span', { class: 'eyebrow combine-caps', text: 'Your coins' }),
     element('div', { class: 'combine-coin-row' }, ...shown, count > 48 ? element('small', { class: 'combine-more', text: `+${count - 48} more` }) : ''),
     element('div', { class: 'combine-legend' }, ...[['will', 'Will combine'], ['confirming', 'Confirming'], ['later', 'Next round']].map(([kind, text]) => { const key = element('span', { class: 'combine-key', text }); key.classList.add(kind); return key; })),
     element('ul', { class: 'combine-summary' }, ...lines));
@@ -2582,7 +2583,7 @@ function combineCoinsView(plan) {
 function showCombineCoins() {
   if (state?.watch_only) return;
   const go = element('button', { class: 'primary-button', id: 'combine-review', text: 'Review ↗', onclick: () => { $('modal').close(); reviewPayment(state.profile.address, '', '', null, undefined, '', true); } });
-  const live = element('div', { id: 'combine-live' }, element('p', { class: 'card-note', id: 'combine-loading', text: 'Reading your coins at the verified block…' }));
+  const live = element('div', { id: 'combine-live' }, element('p', { class: 'card-note', id: 'combine-loading', text: 'Shown once the wallet has checked its coins.' }));
   modal('Combine coins', [element('p', { text: 'Your NOID is held as separate coins. A payment can use at most 504 of them, and each one adds to the fee. Combining merges up to 504 coins, largest first, into one coin in this same wallet.' }),
     live,
     element('p', { class: 'card-note', text: 'It is a normal payment to your own address: you review the exact fee and approve it. Coins held by a pending transfer are left alone. Run it again for more than 504 coins.' }), go], 'WALLET');
@@ -2590,7 +2591,7 @@ function showCombineCoins() {
   const draw = () => {
     if (!live.isConnected) return;
     const coins = plan?.coins || [];
-    live.replaceChildren(...[plan ? combineSpaceView({ ...plan.space, height: plan.height }) : '', combineGridView(read, coins), plan ? combineCoinsView(plan) : element('p', { class: 'card-note', id: 'combine-loading', text: 'Reading your coins at the verified block…' })].filter(Boolean));
+    live.replaceChildren(...[plan ? combineSpaceView({ ...plan.space, height: plan.height }) : '', combineGridView(read, coins, !spaced), plan ? combineCoinsView(plan) : element('p', { class: 'card-note', id: 'combine-loading', text: 'Shown once the wallet has checked its coins.' })].filter(Boolean));
   };
   const replan = quiet => native('payment_preview', { address: state.profile.address, send_max: true, allow_max: false, use_cached: !!quiet })
     .then(p => { plan = p; planned = Date.now(); draw(); })
