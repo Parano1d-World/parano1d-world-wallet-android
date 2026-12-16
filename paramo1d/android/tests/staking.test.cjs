@@ -29,7 +29,7 @@ const TO = 'o1nlk24kspy066fhe68kukqmjv6du082utgsld48ns74mp9ar7f8dq3cndeu';
         if (r.op === 'asset_media') return reply({ name: 'ONE', symbol: 'ONE' });
         // 15 Dec (website handoff): the fund's payouts and the estimate, as the phone's staking_info answers them.
         if (r.op === 'staking_info') return reply({ payouts: { count: 2, total_micro: '4341069594', recent: [{ txid: '77'.repeat(32), height: 990, ts: 1, amount_micro: '2170977897' }] },
-          avg_daily_micro: '230400000', est_daily_micro: '829440', share_pct: '0.36', ...(r.preview_units ? { preview_est_daily_micro: '100000', preview_share_pct: '0.04' } : {}) });
+          avg_daily_micro: '230400000', avg_over_days: 7, est_daily_micro: '829440', share_pct: '0.36', ...(r.preview_units ? { preview_est_daily_micro: '100000', preview_share_pct: '0.04' } : {}) });
         if (r.op === 'asset_send_prepare' && r.action === 'lock_token') return reply({ review: { txid: 'ab'.repeat(32), fee_micronoid: '9000' }, review_hash: 'cd'.repeat(32), request: { action: 'transfer_token', asset_id: r.asset_id, units: r.units, recipient: me }, lock: { asset_id: r.asset_id, units: r.units, unlock_height: r.unlock_height }, candidate_height: 1001, expires_in_ms: 60000 });
         if (r.op === 'asset_send_approve') {
           // 14 Dec: the first approval can meet a new block whose terms differ; the phone answers with a new review.
@@ -63,7 +63,7 @@ const TO = 'o1nlk24kspy066fhe68kukqmjv6du082utgsld48ns74mp9ar7f8dq3cndeu';
     assert.match(rows[1], /≈ 0\.691[\s\S]*NOID a day[\s\S]*≈ 0\.24 NOID/);
     const total = await page.locator('#stake-total').innerText();
     for (const line of ['TOTAL ESTIMATED REWARD', '2 stakes', '≈ 0.829', 'NOID a day', '≈ 0.26 NOID by the last unlock',
-      'Estimated ≈ 0.8294 NOID a day · 0.36% of all staked weight × the fund’s recent average of 230.4 NOID a day. An estimate, not a promise: the fund decides each payout.'])
+      'Estimated ≈ 0.8294 NOID a day · 0.36% of all locked ONE × the fund’s average of 230.4 NOID a day over the last 7 days. An estimate, not a promise: the fund decides each payout.'])
       assert.ok(total.includes(line), `total card shows "${line}"`);
     const big = await page.locator('.stake-total-value').evaluate(e => ({ size: parseFloat(getComputedStyle(e).fontSize), weight: Number(getComputedStyle(e).fontWeight) }));
     assert.ok(big.size >= 32 && big.weight >= 800, `big and heavy (${JSON.stringify(big)})`);
@@ -76,11 +76,12 @@ const TO = 'o1nlk24kspy066fhe68kukqmjv6du082utgsld48ns74mp9ar7f8dq3cndeu';
     assert.match(await page.locator('#stake-auto-unlock').innerText(), /Nothing to claim/);
     assert.ok(!/APY|guaranteed|earn/i.test(await page.locator('#staked-section').innerText()), 'neutral wording');
     await page.locator('#staked-section').screenshot({ path: path.join(output, 'stake-estimate.png') });
-    // The handoff's example: 230 for 90 days and 100 for 7 days, 0.56 NOID a day → 0.46 and 0.10; 10 days left → 4.6.
+    // 15 Dec (by locked ONE): 230 + 100 ONE with 0.56 NOID a day → 0.39 and 0.17, whatever the terms; 10 days left → 3.9.
     const ex = await page.evaluate(() => { const at = 100000, s = stakeSplit('560000', [{ at, units: 230000000n, from: at - 90 * 2880 }, { at: at + 1, units: 100000000n, from: at + 1 - 7 * 2880 }], at - 10 * 2880);
-      return [approxNoid(s.rows.get(100000).daily, 3), approxNoid(s.rows.get(100001).daily, 3), approxNoid(s.rows.get(100000).byUnlock, 2), stakeSplit('0', [{ at, units: 1n, from: 0 }], 1), stakeSplit('5', [], 1), [5, 18, 19, 59, 60, 0].map(d => String(stakeTermBps(d)))]; });
-    assert.deepEqual(ex, ['≈ 0.46', '≈ 0.1', '≈ 4.6', null, null, ['10000', '10000', '15000', '15000', '20000', '10000']]);
-    checks.push('Token page: a card per stake with its own estimate (a day, and by unlock), a total card after the last stake, then the fund’s payouts; nothing to claim; the split by weight matches the handoff’s example');
+      return [approxNoid(s.rows.get(100000).daily, 2), approxNoid(s.rows.get(100001).daily, 2), approxNoid(s.rows.get(100000).byUnlock, 2), stakeSplit('0', [{ at, units: 1n, from: 0 }], 1), stakeSplit('5', [], 1), typeof stakeTermBps]; });
+    assert.deepEqual(ex, ['≈ 0.39', '≈ 0.17', '≈ 3.9', null, null, 'undefined']);
+    assert.ok(!(await page.locator('#staked-section').innerText()).includes('staked weight'), 'no weight wording');
+    checks.push('Token page: a card per stake with its own estimate (a day, and by unlock), a total card after the last stake, then the fund’s payouts; nothing to claim; the split by locked ONE matches the handoff’s example');
     assert.deepEqual(await page.evaluate(() => [stakeStart(21161, 1000), stakeStart(1500, 1000)]), [{ from: 968, about: true }, { from: 0, about: true }], 'a start this phone did not sign comes from the 7/30/90-day terms, marked about');
 
     const fields = page.locator('#modal input');
@@ -114,9 +115,9 @@ const TO = 'o1nlk24kspy066fhe68kukqmjv6du082utgsld48ns74mp9ar7f8dq3cndeu';
     assert.equal(await page.locator('#stake-last4').count(), 0, '15 Dec (iOS 104): no type-the-last-4 step for a stake');
     await page.locator('#stake-preview-estimate:not([hidden])').waitFor();
     assert.equal(await page.locator('#stake-preview-estimate .stake-estimate-value').innerText(), '≈ 0.1 NOID');
-    assert.match(await page.locator('#stake-preview-estimate').innerText(), /0\.04% of all staked weight/);
+    assert.match(await page.locator('#stake-preview-estimate').innerText(), /0\.04% of all locked ONE × the fund’s average of 230\.4 NOID a day over the last 7 days/);
     const previewAsk = (await page.evaluate(() => window.testCalls)).filter(c => c.op === 'staking_info' && c.preview_units).pop();
-    assert.equal(previewAsk.preview_units, '5000000'); assert.equal(previewAsk.preview_blocks, 20160, 'blocks from the candidate block to the unlock');
+    assert.equal(previewAsk.preview_units, '5000000', 'the preview is by the units being locked (15 Dec: by locked ONE)');
     await page.check('#stake-confirm');
     assert.equal(await page.locator('#stake-approve').isDisabled(), false, 'the tick (and the screen lock) approve it');
     const mine = await page.evaluate(() => state.profile.address);

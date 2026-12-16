@@ -101,3 +101,26 @@
 .stake-total-by{display:flex;align-items:center;gap:6px;margin-top:6px;font-weight:600}.stake-total-by .icon{width:16px;height:16px}
 .stake-total-note{margin:8px 0 0;font-size:12px;line-height:1.4;opacity:.8}
 .stake-total-by .stake-est-icon{color:inherit}
+/* 16 Dec (iOS 107/108): Combine coins live coin space map */
+.combine-space,.combine-sections,.combine-coins{margin:10px 0;padding:12px 14px;border-radius:14px;background:color-mix(in srgb,var(--ink) 5%,transparent)}
+.combine-head{display:flex;justify-content:space-between;align-items:center}
+.combine-live{font-size:11px;font-weight:700;color:var(--green)}
+.combine-live::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--green);margin-right:5px;vertical-align:1px}
+.combine-space strong{display:block;margin-top:4px;font-variant-numeric:tabular-nums}
+.combine-bar{position:relative;height:10px;border-radius:5px;margin:10px 0 6px;background:color-mix(in srgb,var(--ink) 12%,transparent);overflow:visible}
+.combine-bar-fill{position:absolute;left:0;top:0;bottom:0;border-radius:5px;background:var(--green)}
+.combine-mark{position:absolute;top:-3px;width:2px;height:16px;border-radius:1px}
+.combine-mark.mark-50{background:#e8c547}.combine-mark.mark-75{background:#ff9b36}.combine-mark.mark-90{background:#ff4d4d}
+.combine-grid{display:grid;grid-template-columns:repeat(16,1fr);gap:2px;margin-bottom:6px}
+.combine-cell{aspect-ratio:1;border-radius:2px;background:color-mix(in srgb,var(--green) calc(var(--fill) * 85% + 6%),transparent);box-sizing:border-box}
+.combine-cell.mine{outline:2px solid var(--ink);outline-offset:-1px}
+.combine-coin-row{display:flex;flex-wrap:wrap;align-items:center;gap:5px;margin:8px 0}
+.combine-coin{display:inline-block;width:var(--d);height:var(--d);border-radius:50%}
+.combine-coin.will,.combine-key.will::before{background:var(--green)}
+.combine-coin.confirming,.combine-key.confirming::before{background:#ff9b36}
+.combine-coin.later,.combine-key.later::before{background:color-mix(in srgb,var(--ink) 30%,transparent)}
+.combine-more{color:var(--muted)}
+.combine-legend{display:flex;gap:12px;flex-wrap:wrap;font-size:12px;color:var(--muted)}
+.combine-key::before{content:"";display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:4px}
+.combine-summary{margin:8px 0 0;padding-left:18px;font-size:14px}
+.combine-sections small,.combine-space small{display:block;margin-top:4px}

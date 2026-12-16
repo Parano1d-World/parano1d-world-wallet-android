@@ -1411,10 +1411,9 @@ public final class MainActivity extends Activity {
                             throw new Exception("Staking rewards are checked through the public explorer, which is off in Parano1d mode, while App VPN is on, and when address lookups are off.");
                         final String owner = ownerAddress();
                         final String previewUnits = request.optString("preview_units").matches("\\d{1,30}") ? request.optString("preview_units") : null;
-                        final long previewBlocks = request.optLong("preview_blocks");
                         try { assetWorker.execute(() -> { try {
                             JSONObject info = fetchStaking(owner);
-                            reply(id, success(StakingInfo.withEstimate(info, previewUnits, previewBlocks)));
+                            reply(id, success(StakingInfo.withEstimate(info, previewUnits)));
                         } catch (Exception failed) { reply(id, failure(new Exception("Staking details are unavailable right now. Try again later."))); } }); }
                         catch (java.util.concurrent.RejectedExecutionException busy) { reply(id, failure(new Exception("Busy. Try again in a moment."))); }
                         return;

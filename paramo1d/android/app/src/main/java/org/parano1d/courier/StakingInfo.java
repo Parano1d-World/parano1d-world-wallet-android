@@ -17,8 +17,10 @@ import java.util.Set;
  * Fund straight to the wallet; nothing is claimed. A stake unlocks by itself at its unlock block.
  *
  * Only checked numbers pass: whole numbers as digit strings, 64-hex transaction ids, and the answer must be about this
- * wallet. The estimate is the website's: fund average a day × your weight ÷ all staked weight (preview: the new weight
- * is added to both). Nothing is estimated when the average is unknown, the total weight is 0, or nothing is locked.
+ * wallet. The estimate is the website's (kit 0104): fund average a day × this wallet's locked ONE ÷ all locked ONE
+ * (preview: the new units are added to both). The fund's payouts follow locked ONE, not the published term weights
+ * (handoff-all-1215-staking-estimate-by-locked-one). Nothing is estimated when the average is unknown, nothing is
+ * locked anywhere, or this wallet locks nothing.
  */
 final class StakingInfo {
     private StakingInfo() { }
@@ -26,9 +28,6 @@ final class StakingInfo {
     static final String FUND = "o1r3djxaz54k47kr54x76cwqkhl6xqucescv943m5m8uvc5w6x7euqct3h07";
     static final String PROGRAM_URL = "https://parano1dworld.com/api/explorer/staking";
     static final int RECENT = 10;
-    /** The program's terms (days → weight bps) and the First Crew bonus, used only for a preview's weight. */
-    static final long[][] TERMS = {{7, 10000}, {30, 15000}, {90, 20000}};
-    static final long BLOCKS_PER_DAY = 2880;
 
     static String walletUrl(String address) { return PROGRAM_URL + "?id=" + address; }
 
@@ -48,8 +47,10 @@ final class StakingInfo {
         JSONObject out = new JSONObject().put("address", address).put("fetched_ms", nowMs)
             .put("height", Math.max(0, wallet.optLong("height"))).put("total_weight", total == null ? "0" : total).put("weight", weight == null ? "0" : weight)
             .put("boost_bps", Math.max(0, Math.min(10000, wallet.optLong("boostBps"))))
-            .put("locked_units", whole(wallet.opt("lockedUnits")) == null ? "0" : whole(wallet.opt("lockedUnits")));
+            .put("locked_units", whole(wallet.opt("lockedUnits")) == null ? "0" : whole(wallet.opt("lockedUnits")))
+            .put("total_locked_units", whole(program.opt("lockedUnits")) == null ? "0" : whole(program.opt("lockedUnits")));
         if (avg != null) out.put("avg_daily_micro", avg);
+        long overDays = fund == null ? 0 : fund.optLong("avgOverDays"); if (overDays > 0 && overDays <= 366) out.put("avg_over_days", overDays);
         JSONObject p = wallet.optJSONObject("payouts"), payouts = new JSONObject().put("count", 0).put("total_micro", "0").put("recent", new JSONArray());
         if (p != null) {
             payouts.put("count", Math.max(0, p.optLong("count"))).put("total_micro", whole(p.opt("totalMicro")) == null ? "0" : whole(p.opt("totalMicro")));
@@ -65,34 +66,23 @@ final class StakingInfo {
         return out.put("payouts", payouts);
     }
 
-    /** NOID (micro) a day; null when there is nothing to estimate. Preview adds the new weight to the total. */
-    static BigInteger estimateDailyMicro(String avgDailyMicro, String totalWeight, String weight, boolean preview) {
-        if (avgDailyMicro == null || totalWeight == null || weight == null) return null;
-        BigInteger avg = new BigInteger(avgDailyMicro), total = new BigInteger(totalWeight), w = new BigInteger(weight);
+    /** NOID (micro) a day = average × part ÷ whole; null when there is nothing to estimate. Preview adds the part to the whole. */
+    static BigInteger estimateDailyMicro(String avgDailyMicro, String whole, String part, boolean preview) {
+        if (avgDailyMicro == null || whole == null || part == null) return null;
+        BigInteger avg = new BigInteger(avgDailyMicro), total = new BigInteger(whole), w = new BigInteger(part);
         if (preview) total = total.add(w);
         if (avg.signum() <= 0 || total.signum() <= 0 || w.signum() <= 0) return null;
         return avg.multiply(w).divide(total);
     }
 
-    /** Your share of all staked weight in percent, 2 decimals ("0.36"), "<0.01" for a tiny share; null as above. */
-    static String sharePercent(String totalWeight, String weight, boolean preview) {
-        if (totalWeight == null || weight == null) return null;
-        BigInteger total = new BigInteger(totalWeight), w = new BigInteger(weight);
+    /** The part's share of the whole in percent, 2 decimals ("0.36"), "<0.01" for a tiny share; null as above. */
+    static String sharePercent(String whole, String part, boolean preview) {
+        if (whole == null || part == null) return null;
+        BigInteger total = new BigInteger(whole), w = new BigInteger(part);
         if (preview) total = total.add(w);
         if (total.signum() <= 0 || w.signum() <= 0) return null;
         BigDecimal pct = new BigDecimal(w).multiply(BigDecimal.valueOf(100)).divide(new BigDecimal(total), 2, RoundingMode.HALF_UP);
         return pct.signum() == 0 ? "<0.01" : pct.toPlainString();
-    }
-
-    /** The weight a new stake would add: units × term bps × (10000 + First Crew bonus) / 1e8. The term is the
-     *  program's closest to the lock's length in blocks; null when it matches none (more than a day off). */
-    static String previewWeight(String units, long lockBlocks, long boostBps) {
-        if (units == null || !units.matches("\\d{1,30}") || lockBlocks <= 0) return null;
-        long bps = 0;
-        for (long[] t : TERMS) if (Math.abs(lockBlocks - t[0] * BLOCKS_PER_DAY) <= BLOCKS_PER_DAY) bps = t[1];
-        if (bps == 0) return null;
-        return new BigInteger(units).multiply(BigInteger.valueOf(bps)).multiply(BigInteger.valueOf(10000 + Math.max(0, boostBps)))
-            .divide(BigInteger.valueOf(100_000_000L)).toString();
     }
 
     /** Payouts in `info` not in `seen` (txids). `seen` null means a first look: nothing is new. */
@@ -112,14 +102,13 @@ final class StakingInfo {
     }
 
     /** For the view: the saved answer plus the estimate fields (and a preview when asked). */
-    static JSONObject withEstimate(JSONObject info, String previewUnits, long previewBlocks) throws Exception {
+    static JSONObject withEstimate(JSONObject info, String previewUnits) throws Exception {
         JSONObject out = new JSONObject(info.toString());
-        String avg = info.has("avg_daily_micro") ? info.getString("avg_daily_micro") : null, total = info.optString("total_weight", "0"), w = info.optString("weight", "0");
-        BigInteger est = estimateDailyMicro(avg, total, w, false);
-        if (est != null) out.put("est_daily_micro", est.toString()).put("share_pct", sharePercent(total, w, false));
-        String pw = previewUnits == null ? null : previewWeight(previewUnits, previewBlocks, info.optLong("boost_bps"));
-        BigInteger pe = pw == null ? null : estimateDailyMicro(avg, total, pw, true);
-        if (pe != null) out.put("preview_est_daily_micro", pe.toString()).put("preview_share_pct", sharePercent(total, pw, true));
+        String avg = info.has("avg_daily_micro") ? info.getString("avg_daily_micro") : null, all = info.optString("total_locked_units", "0"), mine = info.optString("locked_units", "0");
+        BigInteger est = estimateDailyMicro(avg, all, mine, false);
+        if (est != null) out.put("est_daily_micro", est.toString()).put("share_pct", sharePercent(all, mine, false));
+        BigInteger pe = previewUnits == null ? null : estimateDailyMicro(avg, all, previewUnits, true);
+        if (pe != null) out.put("preview_est_daily_micro", pe.toString()).put("preview_share_pct", sharePercent(all, previewUnits, true));
         return out;
     }
 

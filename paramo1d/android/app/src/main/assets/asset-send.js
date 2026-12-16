@@ -160,8 +160,8 @@ const AssetSendUI = (() => {
     const deadline = Date.now() + (reviewed.expires_in_ms || 60000);
     // 15 Dec (website handoff): the estimated reward for this lock, when the explorer can give one; nothing otherwise.
     const preview = element('div', { id: 'stake-preview-estimate', hidden: true });
-    if (request.asset_id === ONE_ASSET && !hideBalances) native('staking_info', { preview_units: String(request.units), preview_blocks: Math.max(0, at - Number(reviewed.candidate_height || tip)) })
-      .then(info => { const shown = stakeEstimate(info?.preview_est_daily_micro, info?.preview_share_pct, info?.avg_daily_micro, 'stake-preview-value'); if (shown) { preview.replaceChildren(shown); preview.hidden = false; } }).catch(() => { });
+    if (request.asset_id === ONE_ASSET && !hideBalances) native('staking_info', { preview_units: String(request.units) })
+      .then(info => { const shown = stakeEstimate(info?.preview_est_daily_micro, info?.preview_share_pct, info?.avg_daily_micro, 'stake-preview-value', info?.avg_over_days); if (shown) { preview.replaceChildren(shown); preview.hidden = false; } }).catch(() => { });
     const check = element('input', { type: 'checkbox', id: 'stake-confirm' });
     // 15 Dec (owner, as iOS 104): staked tokens never leave the wallet, so no last-4 step; the switch plus the screen
     // lock approve it, and the key passphrase is still asked when one is set.

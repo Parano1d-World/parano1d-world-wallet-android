@@ -216,6 +216,11 @@ pub fn dispatch(request: &Value) -> Result<Value> {
             Path::new(text(request, "data_dir")?),
             text(request, "owner")?,
         ),
+        // 16 Dec (iOS 107 Combine coins map): live slots per State segment, checked against the verified header.
+        "native_state_space" => crate::mobile_state::state_space(
+            Path::new(text(request, "artifacts")?),
+            Path::new(text(request, "data_dir")?),
+        ),
         "native_planning_probe" => crate::mobile_state::planning_probe(
             Path::new(text(request, "artifacts")?),
             Path::new(text(request, "data_dir")?),

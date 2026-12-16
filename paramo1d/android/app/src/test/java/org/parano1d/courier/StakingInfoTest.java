@@ -50,13 +50,13 @@ public class StakingInfoTest {
     @Test public void anUnknownAverageGivesNoEstimate() throws Exception {
         JSONObject info = StakingInfo.combine(program(null, "100"), wallet(ME, "10"), ME, 5);
         assertFalse(info.has("avg_daily_micro"));
-        JSONObject shown = StakingInfo.withEstimate(info, null, 0);
+        JSONObject shown = StakingInfo.withEstimate(info, null);
         assertFalse("nothing, not 0", shown.has("est_daily_micro"));
         JSONObject bad = StakingInfo.combine(program("1.5", "100"), wallet(ME, "10"), ME, 5);
         assertFalse("not a whole number", bad.has("avg_daily_micro"));
     }
 
-    @Test public void estimateIsTheFundAverageTimesYourShareOfWeight() {
+    @Test public void estimateIsTheFundAverageTimesYourShare() {
         // 230.4 NOID a day, 0.36% of the weight → 0.82944 NOID a day
         assertEquals(new BigInteger("829440"), StakingInfo.estimateDailyMicro("230400000", "10000", "36", false));
         assertEquals("0.36", StakingInfo.sharePercent("10000", "36", false));
@@ -72,14 +72,24 @@ public class StakingInfoTest {
         assertEquals("the first stake of all takes the whole average", new BigInteger("200"), StakingInfo.estimateDailyMicro("200", "0", "100", true));
     }
 
-    @Test public void previewWeightUsesTheProgramTermAndTheCrewBonus() {
-        // 230 ONE for 7 days, no First Crew: 230e6 × 10000 × 10000 / 1e8
-        assertEquals("230000000", StakingInfo.previewWeight("230000000", 7 * 2880 + 33, 0));
-        // 30 days (1.5×) with First Crew (+20%)
-        assertEquals("414000000", StakingInfo.previewWeight("230000000", 30 * 2880 + 33, 2000));
-        assertEquals("90 days, 2×", "460000000", StakingInfo.previewWeight("230000000", 90 * 2880, 0));
-        assertNull("not a program term", StakingInfo.previewWeight("230000000", 15 * 2880, 0));
-        assertNull(StakingInfo.previewWeight("-1", 20160, 0));
+    @Test public void theEstimateFollowsLockedOneNotWeight() throws Exception {
+        // 15 Dec (handoff-all-1215-staking-estimate-by-locked-one): avg × this wallet's locked ONE ÷ all locked ONE.
+        JSONObject program = program("230400000", "3245759857714").put("lockedUnits", "4652958986010");
+        program.getJSONObject("fund").put("avgOverDays", 12);
+        JSONObject info = StakingInfo.combine(program, wallet(ME, "0").put("lockedUnits", "230000000"), ME, 5);
+        assertEquals("4652958986010", info.getString("total_locked_units"));
+        assertEquals(12, info.getLong("avg_over_days"));
+        JSONObject shown = StakingInfo.withEstimate(info, null);
+        assertEquals("weight 0 (a custom lock) still gets its share by locked ONE", "11388", shown.getString("est_daily_micro"));
+        assertEquals("<0.01", shown.getString("share_pct"));
+        JSONObject preview = StakingInfo.withEstimate(info, "4652958986010");
+        assertEquals("a new stake as big as all others takes half", "115200000", preview.getString("preview_est_daily_micro"));
+        assertEquals("50.00", preview.getString("preview_share_pct"));
+        JSONObject none = StakingInfo.withEstimate(StakingInfo.combine(program, wallet(ME, "5").put("lockedUnits", "0"), ME, 5), null);
+        assertFalse("nothing locked in this wallet: no estimate", none.has("est_daily_micro"));
+        JSONObject odd = StakingInfo.combine(program("1", "1"), wallet(ME, "1"), ME, 5);
+        assertFalse("no program total: no estimate, no guess", StakingInfo.withEstimate(odd, null).has("est_daily_micro"));
+        assertFalse(odd.has("avg_over_days"));
     }
 
     @Test public void payoutsAreNewOnlyAfterAFirstLook() throws Exception {

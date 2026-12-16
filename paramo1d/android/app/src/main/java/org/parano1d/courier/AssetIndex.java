@@ -28,7 +28,7 @@ import java.util.concurrent.TimeUnit;
  * BLAKE3 content hashes match the hashes recorded on-chain, like iOS AssetMedia.
  */
 final class AssetIndex {
-    static final Set<String> OPS = new HashSet<>(Arrays.asList("assets", "asset_media", "asset_image", "asset_save", "asset_profile_picture", "asset_wallpaper", "asset_share", "usd_quote", "contact_holdings"));
+    static final Set<String> OPS = new HashSet<>(Arrays.asList("assets", "asset_media", "asset_image", "asset_save", "asset_profile_picture", "asset_wallpaper", "asset_share", "usd_quote", "contact_holdings", "state_space"));
     private static final String MEDIA = "https://tradedata.parano1d.org/";
     private static final int MAX_MANIFEST = 8192, MAX_IMAGE = 4 * 1024 * 1024;
     private static final okhttp3.OkHttpClient client = new okhttp3.OkHttpClient.Builder()
@@ -42,6 +42,18 @@ final class AssetIndex {
         File artifacts = new File(context.getFilesDir(), "artifacts"), chain = new File(context.getFilesDir(), "chain");
         switch (request.getString("op")) {
             case "assets": return assets(artifacts, chain, owner);
+            case "state_space": {
+                // 16 Dec (iOS 107 Combine coins map): live slots per State segment of this phone's installed, verified
+                // State. The core refuses unless they add up to the verified header's count; checked again here.
+                try {
+                    return StateSpace.checked(call(new JSONObject().put("op", "native_state_space").put("artifacts", artifacts.getAbsolutePath()).put("data_dir", chain.getAbsolutePath())));
+                } catch (Exception error) {
+                    String message = String.valueOf(error.getMessage());
+                    if (message.contains("Native State") || message.contains("accepted") || message.contains("No such file") || message.contains("verified mobile chain"))
+                        return new JSONObject().put("installed", false);
+                    throw error;
+                }
+            }
             case "contact_holdings": {
                 // iOS ContactNFTGallery: an explicit look-up of one address in this phone's verified State. No explorer.
                 String address = request.optString("address");

@@ -54,6 +54,9 @@ function element(tag, attributes = {}, ...children) {
     if (key === 'class') node.className = value;
     else if (key === 'text') node.textContent = value;
     else if (key.startsWith('on')) node.addEventListener(key.slice(2), value);
+    // 16 Dec: the page's CSP (style-src 'self') ignores style attributes, so inline styles go through the CSSOM, which it
+    // allows. Before this, bars and sizes set this way (stake progress, mesh progress, site logo height) never showed.
+    else if (key === 'style') node.style.cssText = value;
     else node.setAttribute(key, value);
   }
   for (const child of children.flat()) if (child != null) node.append(typeof child === 'string' ? document.createTextNode(child) : child);
@@ -624,12 +627,19 @@ function stakeStart(unlock, tip) {
 }
 /** 15 Dec (owner: "bolder, easier to glance at"): an estimate as a big number ("≈ 2.409 NOID a day") with the website's
  *  explanation under it; null when there is nothing to estimate. Used for the stake approval's preview. */
-function stakeEstimate(est, share, avg, id = 'stake-estimate') {
+/** "Y% of all locked ONE × the fund's average of Z NOID a day over the last N days. An estimate, not a promise: …"
+ *  (15 Dec, kit 0104: the fund pays by locked ONE, and its average counts rewards only). */
+function stakeBasisText(share, avg, days) {
+  const a = fourDigits(micro(avg));
+  return Number(days) > 0 ? `${share}% of all locked ONE × the fund’s average of ${a} NOID a day over the last ${Number(days)} days. An estimate, not a promise: the fund decides each payout.`
+    : `${share}% of all locked ONE × the fund’s average of ${a} NOID a day. An estimate, not a promise: the fund decides each payout.`;
+}
+function stakeEstimate(est, share, avg, id = 'stake-estimate', days = 0) {
   if (!est || !share || !avg) return null;
   return element('div', { class: 'stake-estimate', id },
     element('span', { class: 'eyebrow', text: 'ESTIMATED REWARD' }),
     element('div', { class: 'stake-estimate-line' }, element('strong', { class: 'stake-estimate-value', text: `≈ ${fourDigits(micro(est))} NOID` }), element('span', { class: 'stake-estimate-unit', text: 'a day' })),
-    element('p', { class: 'card-note', text: `${share}% of all staked weight × the fund’s recent average of ${fourDigits(micro(avg))} NOID a day. An estimate, not a promise: the fund decides each payout.` }));
+    element('p', { class: 'card-note', text: stakeBasisText(share, avg, days) }));
 }
 /** The fund's answer for this wallet, asked at most once a minute (display only; nothing is decided from it). */
 let stakingInfoCache = null;
@@ -655,14 +665,12 @@ function stakeLocks(assetId) {
   });
   return { tip, locks };
 }
-/** The program's weight for a lock length: ≥ 60 days 2×, ≥ 19 days 1.5×, otherwise (or unknown) 1× (as iOS 106). */
-function stakeTermBps(days) { return days >= 60 ? 20000n : days >= 19 ? 15000n : 10000n; }
-/** 15 Dec (handoff-all-1215-staking-estimate-big-number): the wallet's estimate split over its stakes by weight
- *  (units × term; the wallet-wide First Crew boost cancels out), and what each makes by its unlock block. */
+/** 15 Dec (handoff-all-1215-staking-estimate-big-number; by-locked-one): the wallet's estimate split over its stakes by
+ *  locked units (the fund pays every locked ONE alike, whatever the term), and what each makes by its unlock block. */
 function stakeSplit(walletDailyMicro, locks, tip) {
   let daily = 0n; try { daily = BigInt(walletDailyMicro || '0'); } catch { }
   if (daily <= 0n || !locks.length) return null;
-  const weights = locks.map(l => l.units * stakeTermBps(l.from ? (l.at - l.from) / 2880 : 0));
+  const weights = locks.map(l => l.units);
   const sum = weights.reduce((a, b) => a + b, 0n); if (sum <= 0n) return null;
   let byLast = 0n;
   const rows = new Map(locks.map((l, n) => {
@@ -692,7 +700,7 @@ function stakeTotalCard(split, count, info) {
     element('div', { class: 'stake-total-line' }, element('strong', { class: 'stake-total-value', text: hideBalances ? '••••••' : approxNoid(split.daily, 3) }), element('span', { text: 'NOID a day' })),
     element('div', { class: 'stake-total-by' }, element('span', { class: 'stake-est-icon', 'aria-hidden': 'true' }, icon('clock')),
       element('span', { text: hideBalances ? '••••••' : `${approxNoid(split.byLast, 2)} NOID by the last unlock` })),
-    hideBalances ? '' : element('p', { class: 'stake-total-note', text: `Estimated ≈ ${fourDigits(micro(info.est_daily_micro))} NOID a day · ${info.share_pct}% of all staked weight × the fund’s recent average of ${fourDigits(micro(info.avg_daily_micro))} NOID a day. An estimate, not a promise: the fund decides each payout.` }));
+    hideBalances ? '' : element('p', { class: 'stake-total-note', text: `Estimated ≈ ${fourDigits(micro(info.est_daily_micro))} NOID a day · ${stakeBasisText(info.share_pct, info.avg_daily_micro, info.avg_over_days)}` }));
 }
 /** The "Staking rewards" card: payouts only (NOID from the O1 Network Fund, straight to this wallet); null when none. */
 function stakePayoutsCard(info) {
@@ -2514,11 +2522,87 @@ async function reviewPayment(address, amount, invoiceId, button, useCached = !!s
 
 /** iOS 227 Combine coins: a Max payment to this wallet's own address. It merges up to 504 coins (largest first) into
  *  one, minus the network fee, so later payments need fewer pieces. The usual review and approval; nothing else moves. */
+/** 16 Dec (iOS 107/108, owner: "a live map" instead of combining blindly): the network's coin space from the verified
+ *  header, its sections from this phone's own verified State (shown only when they add up to the header), and this
+ *  wallet's coins by what the plan does with them. Read-only; the coin choice is the planner's, unchanged. */
+let combineSpaceRead = null; // the last verified section read, kept for this app session
+function combineSectionsOf(coins, segments) {
+  const fold = Math.max(1, Math.ceil(segments / 256));
+  return [...new Set(coins.map(c => Math.floor(Number(c.segment) / fold)))].sort((a, b) => a - b);
+}
+function combineListText(items) {
+  if (items.length === 1) return String(items[0]);
+  return `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`;
+}
+function combineSpaceView(space) {
+  if (!space) return '';
+  const taken = Number(space.active_slot_count || 0), capacity = Number(space.capacity || 0);
+  if (!(capacity > 0)) return '';
+  const pct = Math.min(100, Number(space.occupancy_bps || 0) / 100);
+  const bar = element('div', { class: 'combine-bar', role: 'img', 'aria-label': `${pct.toFixed(1)}%` }, element('span', { class: 'combine-bar-fill', style: `width:${pct}%` }),
+    ...[[50, 'mark-50'], [75, 'mark-75'], [90, 'mark-90']].map(([at, cls]) => element('span', { class: `combine-mark ${cls}`, style: `left:${at}%` })));
+  return element('section', { class: 'combine-space', id: 'combine-space' },
+    element('div', { class: 'combine-head' }, element('span', { class: 'eyebrow', text: 'NETWORK COIN SPACE' }), element('span', { class: 'combine-live', text: 'Live' })),
+    element('strong', { id: 'combine-taken', text: `${taken.toLocaleString('en-US')} of ${capacity.toLocaleString('en-US')} slots taken` }),
+    element('small', { class: 'card-note', id: 'combine-available', text: `${Math.max(0, capacity - taken).toLocaleString('en-US')} available · verified at block ${Number(space.height || 0).toLocaleString('en-US')}` }),
+    bar,
+    element('p', { class: 'card-note', text: 'New coins cost 2× the growth fee once the table is 50% full, 4× at 75% and 8× at 90%. Combining adds no coins, so it never pays it.' }));
+}
+function combineGridView(read, coins) {
+  if (!read || read.installed === false || !Array.isArray(read.segments)) return element('p', { class: 'card-note', id: 'combine-grid-off', text: 'The section map appears once this phone has installed the verified State (Device node).' });
+  const segments = read.segments.map(Number), fold = Math.max(1, Math.ceil(segments.length / 256)), size = Number(read.segment_size || 65536);
+  const cells = []; for (let i = 0; i < segments.length; i += fold) cells.push(segments.slice(i, i + fold).reduce((a, b) => a + b, 0) / (size * Math.min(fold, segments.length - i)));
+  const mine = new Set(combineSectionsOf(coins, segments.length));
+  const grid = element('div', { class: 'combine-grid', id: 'combine-grid' }, ...cells.map((fill, n) => element('span', { class: `combine-cell${mine.has(n) ? ' mine' : ''}`, title: `${n}`, style: `--fill:${Math.min(1, fill).toFixed(3)}` })));
+  const sections = [...mine];
+  return element('section', { class: 'combine-sections' },
+    grid,
+    element('small', { class: 'card-note', text: `The network’s coin table in ${cells.length} sections. Darker is fuller; outlined sections hold your coins.` }),
+    sections.length ? element('small', { class: 'card-note', id: 'combine-your-sections', text: sections.length === 1
+      ? `Your ${coins.length} coins are in section ${sections[0]}. Each section holds ${(size * fold).toLocaleString('en-US')} slots.`
+      : `Your ${coins.length} coins are in sections ${combineListText(sections)}. Each section holds ${(size * fold).toLocaleString('en-US')} slots.` }) : '');
+}
+function combineCoinsView(plan) {
+  const coins = plan?.coins || [], count = Number(plan?.coin_count ?? coins.length);
+  const used = coins.filter(c => c.state === 'used').length, confirming = coins.filter(c => c.state === 'confirming').length, later = Math.max(0, count - used - confirming);
+  const amounts = coins.map(c => Number(c.amount) || 0), top = Math.max(...amounts, 0.000001);
+  const shown = coins.slice(0, 48).map(c => element('span', { class: `combine-coin ${c.state === 'used' ? 'will' : c.state === 'confirming' ? 'confirming' : 'later'}`,
+    style: `--d:${Math.max(10, Math.round(34 * Math.sqrt((Number(c.amount) || 0) / top)))}px`, title: hideBalances ? '' : `${c.amount} NOID` }));
+  const lines = [];
+  if (used) lines.push(element('li', { id: 'combine-merge', text: used === 1 ? '1 coin is already one coin' : used === 2 ? '2 coins become 1 · frees 1 slot' : `${used} coins become 1 · frees ${used - 1} slots` }));
+  if (confirming) lines.push(element('li', { id: 'combine-confirming', text: `${confirming} in a transfer that’s still confirming (left out)` }));
+  if (later) lines.push(element('li', { id: 'combine-later', text: `${later} wait for the next combine (504 per transfer)` }));
+  if (plan?.fee) lines.push(element('li', { id: 'combine-fee', text: `Network fee ${plan.fee} NOID` }));
+  return element('section', { class: 'combine-coins', id: 'combine-coins' },
+    element('span', { class: 'eyebrow', text: 'YOUR COINS' }),
+    element('div', { class: 'combine-coin-row' }, ...shown, count > 48 ? element('small', { class: 'combine-more', text: `+${count - 48} more` }) : ''),
+    element('div', { class: 'combine-legend' }, ...[['will', 'Will combine'], ['confirming', 'Confirming'], ['later', 'Next round']].map(([kind, text]) => { const key = element('span', { class: 'combine-key', text }); key.classList.add(kind); return key; })),
+    element('ul', { class: 'combine-summary' }, ...lines));
+}
 function showCombineCoins() {
   if (state?.watch_only) return;
   const go = element('button', { class: 'primary-button', id: 'combine-review', text: 'Review ↗', onclick: () => { $('modal').close(); reviewPayment(state.profile.address, '', '', null, undefined, '', true); } });
+  const live = element('div', { id: 'combine-live' }, element('p', { class: 'card-note', id: 'combine-loading', text: 'Reading your coins at the verified block…' }));
   modal('Combine coins', [element('p', { text: 'Your NOID is held as separate coins. A payment can use at most 504 of them, and each one adds to the fee. Combining merges up to 504 coins, largest first, into one coin in this same wallet.' }),
+    live,
     element('p', { class: 'card-note', text: 'It is a normal payment to your own address: you review the exact fee and approve it. Coins held by a pending transfer are left alone. Run it again for more than 504 coins.' }), go], 'WALLET');
+  let plan = null, read = combineSpaceRead, planned = 0, spaced = 0, stopped = false;
+  const draw = () => {
+    if (!live.isConnected) return;
+    const coins = plan?.coins || [];
+    live.replaceChildren(...[plan ? combineSpaceView({ ...plan.space, height: plan.height }) : '', combineGridView(read, coins), plan ? combineCoinsView(plan) : element('p', { class: 'card-note', id: 'combine-loading', text: 'Reading your coins at the verified block…' })].filter(Boolean));
+  };
+  const replan = quiet => native('payment_preview', { address: state.profile.address, send_max: true, allow_max: false, use_cached: !!quiet })
+    .then(p => { plan = p; planned = Date.now(); draw(); })
+    .catch(error => { if (!plan && live.isConnected) live.replaceChildren(element('p', { class: 'card-note', id: 'combine-error', text: String(error?.message || error) })); });
+  const reread = () => native('state_space', {}).then(r => { if (r && (r.verified || r.installed === false)) { read = r; if (r.verified) combineSpaceRead = r; } spaced = Date.now(); draw(); }).catch(() => { spaced = Date.now(); });
+  draw(); replan(false); reread();
+  // Coins every 30 s (a quiet re-plan from verified data) and sections every 60 s, only while this screen is open.
+  const tick = setInterval(() => {
+    if (stopped || !live.isConnected || !$('modal').open) { stopped = true; clearInterval(tick); return; }
+    if (Date.now() - planned >= 30000) replan(true);
+    if (Date.now() - spaced >= 60000) reread();
+  }, 5000);
 }
 
 function showAttachReceipt() {
