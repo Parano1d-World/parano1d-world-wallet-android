@@ -643,6 +643,9 @@ function whoName(address) {
   const saved = AddressBook.nameFor?.(address);
   if (saved) return saved;
   if (address === FUND_ADDRESS) return 'O1 Network Fund';
+  // 18 Dec (NOID Names, as iOS 116): a name this phone checked itself, after own wallets, contacts and saved names.
+  const checked = NoidNameUI?.nameFor(address);
+  if (checked) return `@${checked}`;
   return shortAddr(address);
 }
 /** Who a row was with (never the transaction ID): the row's own counterparty, then a received payment's sender, then
@@ -2361,7 +2364,7 @@ function showSend(prefill) {
   for (const input of [address.input, amount.input]) input.addEventListener('input', () => QuietPlan.schedule(address.input.value.trim(), unitSwitch.noid(), false));
   const book = element('button', { class: 'text-button', id: 'send-address-book', text: 'Address book', onclick: () => AddressBook.show((to) => showSend({ paymentLink: true, to, amount: unitSwitch.noid() })) });
   const quickLayout = element('button', { class: 'text-button', id: 'send-quick-layout', text: 'Quick layout', onclick: () => { try { localStorage.setItem('send.layout.v2', 'quick'); } catch { } $('modal').close(); showSend({ paymentLink: true, to: address.input.value.trim(), amount: unitSwitch.noid() }); } });
-  modal('Send NOID.', [element('button', { class: 'text-button', id: 'send-tap-standard', text: 'Tap to pay ↗', onclick: showTapPay }), ...blockedNotices(), scannedField('address', address, null, null, amount.input), book, element('div', { class: 'send-amount-row' }, amount.label, unitSwitch.node), unitSwitch.line, element('p', { text: state.connection?.online ? 'Exact fee shown before you approve.' : 'Use the balance last checked on this phone. A nearby person can carry your payment to the network.' }), button, quickLayout], 'NOID / SEND');
+  modal('Send NOID.', [element('button', { class: 'text-button', id: 'send-tap-standard', text: 'Tap to pay ↗', onclick: showTapPay }), ...blockedNotices(), scannedField('address', address, null, null, amount.input), NoidNameUI.panel(address.input, (holder) => { address.input.value = holder; address.input.dispatchEvent(new Event('input')); }), book, element('div', { class: 'send-amount-row' }, amount.label, unitSwitch.node), unitSwitch.line, element('p', { text: state.connection?.online ? 'Exact fee shown before you approve.' : 'Use the balance last checked on this phone. A nearby person can carry your payment to the network.' }), button, quickLayout], 'NOID / SEND');
 }
 
 /** iOS Quick Send: choose a person, then an amount. Same review and confirmation as Standard Send (reviewPayment). */
@@ -2394,7 +2397,7 @@ async function showQuickSend(prefill) {
       element('button', { class: 'text-button', id: 'quick-change', text: 'Change', onclick: () => { editing = true; update(); address.input.focus(); } }),
       element('span', { class: 'quick-check', 'aria-hidden': 'true' }, icon('check')),
       element('button', { class: 'text-button', id: 'quick-save', text: 'Save', onclick: () => AddressBook.save(a, people.get(a)?.id || '', () => showQuickSend({ paymentLink: true, to: a, amount: unitSwitch.noid() })) }));
-    else chosen.replaceChildren(a && !valid(a) ? element('small', { class: 'orange', text: 'Enter a valid o1… address.' }) : editing ? element('small', { text: 'Edit the address, then tap Done.' }) : element('small', { text: 'Choose a person below, scan a QR code or paste an address.' }),
+    else chosen.replaceChildren(a && !valid(a) && !NoidNameUI.typedName(a) ? element('small', { class: 'orange', text: 'Enter a valid o1… address.' }) : a && NoidNameUI.typedName(a) ? element('small', { text: 'A NOID name: look it up below.' }) : editing ? element('small', { text: 'Edit the address, then tap Done.' }) : element('small', { text: 'Choose a person below, scan a QR code or paste an address.' }),
       editing && valid(a) ? element('button', { class: 'text-button', id: 'quick-done', text: 'Done', onclick: () => { editing = false; update(); } }) : '');
     address.label.hidden = valid(a) && !editing;
   }
@@ -2459,7 +2462,8 @@ async function showQuickSend(prefill) {
     nodes.push(strip([...saved.values()].filter(e => !inCategory(e.address)).map(e => e.address)));
   }
   const standard = element('button', { class: 'text-button', id: 'quick-standard', text: 'Standard layout', onclick: () => { try { localStorage.setItem('send.layout.v2', 'standard'); } catch { } $('modal').close(); showSend({ paymentLink: true, to: address.input.value.trim(), amount: unitSwitch.noid() }); } });
-  nodes.push(element('section', { class: 'quick-panel' }, element('strong', { text: 'To' }), chosen, address.label),
+  const namePanel = NoidNameUI.panel(address.input, (holder) => { address.input.value = holder; editing = false; address.input.dispatchEvent(new Event('input')); });
+  nodes.push(element('section', { class: 'quick-panel' }, element('strong', { text: 'To' }), chosen, address.label, namePanel),
     element('section', { class: 'quick-panel quick-amount-panel' }, element('div', { class: 'send-amount-row' }, amount.label, unitSwitch.node), unitSwitch.line, maxView,
       element('div', { class: 'quick-percent' }, percent(25), percent(50), percent(75), maxButton),
       element('small', { class: 'card-note', text: balance ? `${balance} NOID verified on this phone` : 'Balance awaiting verification' }),
@@ -2743,7 +2747,96 @@ function tapPayAfterApproval() {
   status.replaceChildren(icon('nearby'), document.createTextNode(tap.status || ''));
   if (tap.delivered) { tapView = null; native('tap_stop').catch(() => { }); }
 }
+/** 18 Dec (NOID Names, as iOS 116): send to a typed @name. The website's resolver is only a pointer; the phone fills in
+ *  the address only after its own verified State shows the holder holding that name's NFT. Never sells names. */
+var NoidNameUI = (() => {
+  const VERIFIED = 'names.verified.v1', PAID = 'names.paid.v1';
+  const read = (k) => { try { const v = JSON.parse(localStorage.getItem(k) || '{}'); return v && typeof v === 'object' ? v : {}; } catch { return {}; } };
+  const write = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { } };
+  let lastUsed = null;
+  function normalize(input) {
+    let t = String(input || '').trim().toLowerCase();
+    if (t.startsWith('@')) t = t.slice(1);
+    return /^[a-z0-9_]{3,20}$/.test(t) && !t.startsWith('_') && !t.endsWith('_') && !t.includes('__') ? t : null;
+  }
+  function typedName(input) {
+    const t = String(input || '').trim();
+    if (/^o1[0-9a-z]{58}$/.test(t)) return null;
+    if (!t.startsWith('@') && t.toLowerCase().startsWith('o1')) return null;
+    return normalize(t);
+  }
+  function fold(name) {
+    return String(name).toLowerCase().replace(/rn/g, 'm').replace(/vv/g, 'w').replace(/cl/g, 'd')
+      .replace(/0/g, 'o').replace(/[1i]/g, 'l').replace(/5/g, 's').replace(/8/g, 'b').replace(/_/g, '');
+  }
+  function remember(name, address) {
+    const map = read(VERIFIED);
+    for (const k of Object.keys(map)) if (map[k] === name && k !== address) delete map[k]; // the name moved
+    map[address] = name;
+    const keys = Object.keys(map); if (keys.length > 500) for (const k of keys.slice(0, keys.length - 400)) delete map[k];
+    write(VERIFIED, map);
+  }
+  const nameFor = (address) => (state?.paranoid_mode ? null : read(VERIFIED)[address]) || null;
+  const lookalike = (name) => Object.keys(read(PAID)).sort().find(k => k !== name && fold(k) === fold(name)) || null;
+  const changedHands = (r) => { const last = read(PAID)[r.name]; return !!last && last !== r.holder; };
+  /** After a payment to an address that came from a checked name. */
+  function paid(address) {
+    if (!lastUsed || lastUsed.holder !== address) return;
+    const map = read(PAID); map[lastUsed.name] = address; write(PAID, map);
+  }
+  /** The panel under the recipient box: "Look up @name", then the confirm card. `use(holder)` fills in the address. */
+  function panel(input, use) {
+    const box = element('div', { class: 'name-lookup', id: 'name-lookup', hidden: true });
+    let result = null, checking = false, problem = '';
+    function draw() {
+      const name = typedName(input.value);
+      box.hidden = !name;
+      if (!name) { box.replaceChildren(); return; }
+      if (result && result.name === name) { box.replaceChildren(...card(result)); return; }
+      const nodes = [];
+      if (state?.paranoid_mode) nodes.push(element('small', { class: 'orange', id: 'name-problem', text: 'Name lookups are off in Parano1d mode. Use the address instead.' }));
+      else if (checking) nodes.push(element('small', { id: 'name-checking', text: `Checking @${name} on the chain…` }));
+      else {
+        const go = element('button', { class: 'outline-button', id: 'name-lookup-button', type: 'button', text: `Look up @${name}`, onclick: () => check(name) });
+        nodes.push(go, element('small', { class: 'card-note', text: 'Asks parano1dworld.com who holds this name, then this phone checks the chain itself.' }));
+      }
+      if (problem) nodes.push(element('small', { class: 'orange', id: 'name-problem', text: problem }));
+      box.replaceChildren(...nodes);
+    }
+    async function check(name) {
+      checking = true; problem = ''; draw();
+      try {
+        const r = await native('name_lookup', { name });
+        if (typedName(input.value) !== name) return;
+        if (r?.checked && r.name === name && /^o1[0-9a-z]{58}$/.test(r.holder || '')) { result = r; remember(r.name, r.holder); }
+        else problem = 'Names can’t be looked up right now. Try again shortly.';
+      } catch (error) { problem = error.message || String(error); }
+      finally { checking = false; draw(); }
+    }
+    function card(r) {
+      const look = lookalike(r.name), own = r.holder === state?.profile?.address;
+      const picture = r.picture && /^data:image\/png;base64,/.test(r.picture) ? element('img', { src: r.picture, alt: '' }) : icon('person');
+      const out = [element('div', { class: 'name-card', id: 'name-card' },
+        withClass(element('span', { class: 'name-art', 'aria-hidden': 'true' }, picture), r.picture ? 'has-art' : 'no-art'),
+        element('span', { class: 'row-text' },
+          element('strong', { id: 'name-title' }, `@${r.name} `, element('span', { class: 'name-check', 'aria-label': 'Checked on the chain', role: 'img' }, icon('check'))),
+          element('small', { class: 'mono', id: 'name-address', text: `${r.holder.slice(0, 9)}…${r.holder.slice(-6)}` }),
+          element('small', { id: 'name-since', text: `Name held since block ${Number(r.since_height) > 0 ? Number(r.since_height).toLocaleString('en-US') : '—'}` })))];
+      if (look) out.push(element('p', { class: 'danger', id: 'name-lookalike', text: `Careful: this looks like @${look}, a name you paid before. Check every letter.` }));
+      if (changedHands(r)) out.push(element('p', { class: 'orange', id: 'name-moved', text: 'This name changed hands since your last payment to it.' }));
+      if (own) out.push(element('small', { class: 'orange', id: 'name-own', text: 'This name belongs to this wallet.' }));
+      else out.push(element('button', { class: `primary-button${look ? ' danger-fill' : ''}`, id: 'name-use', type: 'button', text: look ? 'It’s the right name, use it' : `Send to @${r.name}`,
+        onclick: () => { lastUsed = { name: r.name, holder: r.holder }; use(r.holder); } }));
+      return out;
+    }
+    input.addEventListener('input', () => { problem = ''; draw(); });
+    draw();
+    return box;
+  }
+  return { typedName, normalize, fold, panel, nameFor, paid, lookalike, remember };
+})();
 async function reviewPayment(address, amount, invoiceId, button, useCached = !!state?.chain?.height || !state?.connection?.online, replacesTxid = '', max = false, tap = null) {
+  if (NoidNameUI.typedName(address)) { toast('Look up the name first, then tap Send to it.'); return; }
   const twin = address && lookalikeAddress(address);
   if (twin && !confirmedLookalikes.has(address)) { showLookalikeCheck(address, twin, () => reviewPayment(address, amount, invoiceId, null, useCached, replacesTxid, max, tap)); return; }
   if (!max && !replacesTxid) {
@@ -2772,6 +2865,7 @@ async function reviewPayment(address, amount, invoiceId, button, useCached = !!s
     // new block and shows the payment again for confirmation. Nothing is signed without that second confirmation.
     const sendSigned = () => native('payment_send', { review_id: review.review_id }).then(sent => {
       if (!review.send_max) { try { DuplicateSend.record(address, microNoid(review.amount || amount).toString()); } catch { } }
+      NoidNameUI?.paid(address);
       return sent;
     }).catch(error => {
       if (/state advanced|synchroni[sz]e and retry|payment epoch changed/i.test(String(error.message))) {

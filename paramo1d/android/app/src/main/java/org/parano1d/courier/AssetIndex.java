@@ -85,6 +85,11 @@ final class AssetIndex {
         return result.getJSONObject("result");
     }
 
+    /** 18 Dec (NOID Names): only one address's holdings in this phone's verified State (no markets or listings). */
+    static JSONObject verifiedHoldings(File artifacts, File chain, String owner) throws Exception {
+        return call(new JSONObject().put("op", "native_holdings").put("artifacts", artifacts.getAbsolutePath()).put("data_dir", chain.getAbsolutePath()).put("owner", owner));
+    }
+
     /** Holdings, token prices and NFT floors, all at verified heights on this phone. */
     static JSONObject assets(File artifacts, File chain, String owner) throws Exception {
         if (owner == null || owner.isEmpty()) throw new Exception("Create or restore your wallet first.");
@@ -170,7 +175,7 @@ final class AssetIndex {
         return image(context, spec, manifest.getString("kind"), protectedRoute);
     }
 
-    private static String thumbnail(byte[] png, int max) {
+    static String thumbnail(byte[] png, int max) {
         BitmapFactory.Options bounds = new BitmapFactory.Options(); bounds.inJustDecodeBounds = true;
         BitmapFactory.decodeByteArray(png, 0, png.length, bounds);
         BitmapFactory.Options options = new BitmapFactory.Options(); options.inSampleSize = 1;

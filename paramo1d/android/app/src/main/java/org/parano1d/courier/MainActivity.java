@@ -1246,6 +1246,18 @@ public final class MainActivity extends Activity {
                         catch (java.util.concurrent.RejectedExecutionException busy) { reply(id, failure(new Exception("Busy. Try again in a moment."))); }
                         return;
                     }
+                    if (op.equals("name_lookup")) {
+                        // 18 Dec (NOID Names, as iOS 116): look up one typed @name, then check the holder on this phone's
+                        // own verified State. Only the name is sent. Off in Parano1d mode, with App VPN, and with lookups off.
+                        if (data.optBoolean("paranoid_mode") || routeOn()) throw new Exception("Name lookups are off in Parano1d mode. Use the address instead.");
+                        if (!privacyAllows("server_lookups")) throw new Exception("Name lookups are off in your privacy level. Use the address instead.");
+                        final String name = NoidNames.normalize(request.optString("name"));
+                        if (name == null) throw new Exception("Names use a–z, 0–9 and _, 3 to 20 characters.");
+                        final boolean pictures = privacyAllows("external_media");
+                        try { assetWorker.execute(() -> { try { reply(id, success(nameLookup(name, pictures))); } catch (Exception failed) { reply(id, failure(failed)); } }); }
+                        catch (java.util.concurrent.RejectedExecutionException busy) { reply(id, failure(new Exception("Busy. Try again in a moment."))); }
+                        return;
+                    }
                     if (op.equals("explorer_tx_body")) {
                         // 17 Dec (iOS 115 Explain): one transaction's body from the explorer, for "Explain this transaction". Display only.
                         if (data.optBoolean("paranoid_mode") || routeOn() || !privacyAllows("server_lookups"))
@@ -1685,7 +1697,7 @@ public final class MainActivity extends Activity {
     /** Offline mode or App VPN is on right now (false while the wallet has not loaded; callers also keep the saved answer). */
     static boolean networkBlockedNow() { JSONObject loaded = data; return loaded != null && (loaded.optBoolean("offline_mode") || (loaded.optBoolean("protected_route") && !vpnDirect)); }
     private static final Set<String> OFFLINE_BLOCKED = new HashSet<>(java.util.Arrays.asList("sync", "payment_preview", "payment_send", "receipt_verify", "broadcast_preview", "broadcast_send",
-        "asset_sync", "asset_send_prepare", "asset_send_approve", "asset_send_retry", "asset_reconcile", "asset_media", "asset_image", "usd_quote", "explorer_balance", "gift_card_held", "social_feed", "history_insights", "explorer_tx_body", "explorer_tx",
+        "asset_sync", "asset_send_prepare", "asset_send_approve", "asset_send_retry", "asset_reconcile", "asset_media", "asset_image", "usd_quote", "explorer_balance", "gift_card_held", "social_feed", "history_insights", "explorer_tx_body", "name_lookup", "explorer_tx",
         "mining_status", "mining_pair", "mining_command", "mining_tune", "moderation_refresh", "gift_check", "charge_create", "charge_check", "merch_balance", "gift_card_next", "gift_card_find", "app_store_link", "wallet_link_open", "wallet_link_accept"));
     /** The address Home, NFTs and the explorer estimate show: the wallet's, or the watched one. */
     /** iOS 225 "Into": a gift card may be claimed into any wallet or account on this phone (never a typed address). */
@@ -2659,6 +2671,47 @@ public final class MainActivity extends Activity {
             for (int i = 0; !staking && items != null && i < items.length(); i++) { JSONObject t = items.optJSONObject(i); if (t != null && WalletAlerts.ONE_ASSET.equals(t.optString("asset_id")) && t.optLong("unlock_height") > 0) staking = true; }
             if (staking) fetchStaking(owner);
         } catch (Exception ignored) { lastStakingCheck = System.currentTimeMillis(); }
+    }
+    /** 18 Dec (NOID Names): GET with the status code kept (404 means no holder); at most `limit` bytes. */
+    private static Object[] nameFetch(String url, int limit) throws Exception {
+        ParanoidNetwork.require(url);
+        java.net.HttpURLConnection http = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+        try {
+            http.setInstanceFollowRedirects(false); http.setUseCaches(false); http.setConnectTimeout(8000); http.setReadTimeout(10000);
+            int code = http.getResponseCode();
+            if (code != 200) return new Object[] { code, new byte[0] };
+            java.io.ByteArrayOutputStream body = new java.io.ByteArrayOutputStream(); byte[] buffer = new byte[8192]; int n;
+            try (java.io.InputStream in = http.getInputStream()) { while ((n = in.read(buffer)) > 0) { body.write(buffer, 0, n); if (body.size() > limit) throw new Exception("too large"); } }
+            return new Object[] { code, body.toByteArray() };
+        } finally { http.disconnect(); }
+    }
+    static JSONObject nameLookup(String name, boolean pictures) throws Exception {
+        final String unavailable = "Names can't be looked up right now. Try again shortly.";
+        Object[] got;
+        try { got = nameFetch("https://parano1dworld.com/api/names/" + name, 64 * 1024); } catch (Exception offline) { throw new Exception(unavailable); }
+        if ((int) got[0] == 404) throw new Exception("No one holds this name.");
+        if ((int) got[0] != 200) throw new Exception(unavailable);
+        JSONObject record;
+        try { record = NoidNames.record(new JSONObject(NoidNames.utf8((byte[]) got[1])), name); }
+        catch (Exception e) { if ("notfound".equals(e.getMessage())) throw new Exception("No one holds this name."); throw new Exception(unavailable); }
+        if (record == null) throw new Exception(unavailable);
+        android.content.SharedPreferences prefs = application.getSharedPreferences("noid-names", android.content.Context.MODE_PRIVATE);
+        String pinned = prefs.getString("collection-v1", null);
+        if (pinned != null && !pinned.equals(record.getString("collection_id"))) throw new Exception("This name isn't from the NOID Names collection. Nothing was filled in.");
+        JSONObject holdings;
+        try { holdings = AssetIndex.verifiedHoldings(new java.io.File(application.getFilesDir(), "artifacts"), new java.io.File(application.getFilesDir(), "chain"), record.getString("holder")); }
+        catch (Exception noState) { throw new Exception("This phone needs a verified chain before it can check names. Use the address, or try again after it syncs."); }
+        if (!NoidNames.held(holdings.optJSONArray("items"), record)) throw new Exception("This name's holder couldn't be confirmed on the chain. Nothing was filled in.");
+        if (pinned == null) prefs.edit().putString("collection-v1", record.getString("collection_id")).apply();
+        record.put("height", holdings.optLong("height")).put("checked", true);
+        if (pictures && record.has("image_hash")) try {
+            Object[] art = nameFetch("https://parano1dworld.com/api/names/media/" + record.getString("image_hash"), 4 * 1024 * 1024);
+            if ((int) art[0] == 200 && NoidNames.pictureMatches((byte[]) art[1], record.getString("image_hash"))) {
+                String thumb = AssetIndex.thumbnail((byte[]) art[1], 192);
+                if (!thumb.isEmpty()) record.put("picture", thumb);
+            }
+        } catch (Exception noPicture) { }
+        return record;
     }
     private static JSONObject explorerJson(String url) throws Exception {
         ParanoidNetwork.require(url); // iOS 61: no address or transaction lookups on servers in Parano1d mode

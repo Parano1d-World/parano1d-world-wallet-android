@@ -148,3 +148,10 @@
 .history-lookalike{color:#e8790c;font-weight:600}
 .dust-row .history-icon.dust{opacity:.75}
 .dust-hint{display:block;font-size:11px;opacity:.7}
+/* 18 Dec (NOID Names): the @name look-up and confirm card in Send. */
+.name-lookup{display:flex;flex-direction:column;gap:6px;margin-top:8px}
+.name-card{display:flex;gap:12px;align-items:center}
+.name-art{width:52px;height:52px;border-radius:10px;overflow:hidden;display:flex;align-items:center;justify-content:center;background:var(--soft,#eef5f0);flex:0 0 52px}
+.name-art img{width:100%;height:100%;object-fit:cover}
+.name-check .icon{width:16px;height:16px;color:var(--mint,#19a974);vertical-align:-2px}
+.name-card .row-text{display:flex;flex-direction:column;min-width:0}
