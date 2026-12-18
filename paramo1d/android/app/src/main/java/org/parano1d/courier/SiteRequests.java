@@ -42,6 +42,21 @@ final class SiteRequests {
         return new JSONObject().put("action", "lock_token").put("asset_id", asset).put("units", units).put("unlock_height", Long.parseLong(h));
     }
 
+    /**
+     * 17 Dec (handoff-all-1217-walletlink-native-apps-and-noid-send §2): a plain NOID send, exactly
+     * {action:"transfer_noid", recipient, amount_micronoid} with the amount as a digits string above 0 (no leading zero, at most 20 digits) and nothing else.
+     * The wallet picks the fee and the coins.
+     */
+    static JSONObject cleanNoid(Object raw) throws Exception {
+        if (!(raw instanceof JSONObject)) return null;
+        JSONObject r = (JSONObject) raw;
+        if (!"transfer_noid".equals(r.optString("action", "")) || r.length() != 3) return null;
+        for (Iterator<String> keys = r.keys(); keys.hasNext(); ) if (!java.util.Arrays.asList("action", "recipient", "amount_micronoid").contains(keys.next())) return null;
+        Object to = r.opt("recipient"), amount = r.opt("amount_micronoid");
+        if (!address(to) || !(amount instanceof String) || !((String) amount).matches("[1-9][0-9]{0,19}")) return null;
+        return new JSONObject().put("action", "transfer_noid").put("recipient", to).put("amount_micronoid", amount);
+    }
+
     /** A clean copy of a transfer request, or null if it isn't exactly one of the allowed shapes. */
     static JSONObject clean(Object raw) throws Exception {
         if (!(raw instanceof JSONObject)) return null;

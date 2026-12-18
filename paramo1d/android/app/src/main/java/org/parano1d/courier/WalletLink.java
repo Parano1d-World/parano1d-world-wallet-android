@@ -43,7 +43,14 @@ final class WalletLink {
     static final int MAX_PLAIN = 32 * 1024, MAX_BOX = 48 * 1024;
     static final long IDLE_MS = 24L * 3600 * 1000;
     private static final Pattern TOKEN = Pattern.compile("[A-Za-z0-9_-]+");
-    private static final Pattern ORIGIN = Pattern.compile("^(?:https://[a-z0-9.-]{1,200}(?::\\d{1,5})?|http://(?:127\\.0\\.0\\.1|localhost):\\d{2,5})$");
+    private static final Pattern ORIGIN = Pattern.compile("^(?:https://[a-z0-9.-]{1,200}(?::\\d{1,5})?|http://(?:127\\.0\\.0\\.1|localhost):\\d{2,5}|app:[a-z0-9-]{3,32})$");
+    /** 17 Dec (handoff-all-1217-walletlink-native-apps-and-noid-send §1/§3): a native desktop app's id, "app:<name>". Its name
+     *  comes from the app itself and no browser vouches for it, so it is shown as "<name> (desktop app)" and never as checked. */
+    static boolean isApp(String origin) { return origin != null && origin.matches("app:[a-z0-9-]{3,32}"); }
+    static final String APP_NOTE = "This is a desktop app. Its name comes from the app itself and isn't checked by a browser. Only link if you opened this app yourself.";
+    static final String APP_NAME_NOTE = "This app's name uses Parano1d World's name. Parano1d World doesn't make desktop apps that link this way, so be extra careful.";
+    /** An app whose name contains parano1d, paranoid or noid gets an extra warning (no browser checks its name). */
+    static boolean appNameImitates(String origin) { return isApp(origin) && origin.substring(4).matches(".*(parano1d|paranoid|noid).*"); }
 
     static final class Link {
         final String sid, sitePub;
@@ -83,6 +90,7 @@ final class WalletLink {
     static boolean originOk(String origin) { return origin != null && ORIGIN.matcher(origin).matches(); }
 
     static String host(String origin) {
+        if (isApp(origin)) return origin.substring(4) + " (desktop app)";
         try { String h = new java.net.URI(origin).getHost(); return h == null ? origin : h.toLowerCase(Locale.ROOT); } catch (Exception e) { return origin; }
     }
     /** The checked sites (website js/core/site-check.js CHECKED_SITES; vectors siteCases). */
@@ -110,6 +118,7 @@ final class WalletLink {
      * "never". Returns {kind, reason}.
      */
     static String[] siteStatus(String origin) {
+        if (isApp(origin)) return new String[]{"app", ""};
         java.net.URI u;
         try { u = new java.net.URI(origin); } catch (Exception e) { return new String[]{"never", "it is not a website address"}; }
         String host = u.getHost() == null ? "" : u.getHost().toLowerCase(Locale.ROOT);
@@ -137,6 +146,8 @@ final class WalletLink {
         java.util.List<String> w = new java.util.ArrayList<>();
         String reason = neverReason(origin);
         if (reason != null) w.add("This site can't link: " + reason + ".");
+        if (isApp(origin)) w.add(APP_NOTE);
+        if (appNameImitates(origin)) w.add(APP_NAME_NOTE);
         if (host(origin).split("\\.").length > 4) w.add("Unusually long site address.");
         return w;
     }

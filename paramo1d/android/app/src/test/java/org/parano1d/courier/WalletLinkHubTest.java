@@ -275,6 +275,52 @@ public class WalletLinkHubTest {
         assertFalse("a clock that jumps backwards starts a new count", back.refused(SITE, t - 99_999_999L));
     }
 
+    private static JSONArray noid(Object to, Object amount) throws Exception {
+        return new JSONArray().put(new JSONObject().put("request", new JSONObject().put("action", "transfer_noid").put("recipient", to).put("amount_micronoid", amount)));
+    }
+
+    /** 17 Dec (handoff-all-1217-walletlink-native-apps-and-noid-send §2): plain NOID payment requests. */
+    @Test public void noidPaymentsNeedTheirOwnSwitchAnExactShapeAndAMatchingSignedPayment() throws Exception {
+        WalletLinkHub.setConnected(SITE, true);
+        WalletLinkHub.setTrades(SITE, true);
+        JSONObject off = WalletLinkHub.answer(SITE, "p1w_nativeRequest", noid(B, "12500000"));
+        assertEquals("off by default, whatever the trade switch says", 4200, code(off));
+        assertTrue(off.getJSONObject("error").getString("message").startsWith("Payment requests from this site are switched off"));
+        WalletLinkHub.setPayments(SITE, true);
+        assertTrue(WalletLinkHub.paymentsAllowed(SITE)); assertFalse(WalletLinkHub.paymentsAllowed(OTHER));
+        assertEquals("a number, not a digits string", -32602, code(WalletLinkHub.answer(SITE, "p1w_nativeRequest", noid(B, 12500000))));
+        assertEquals("zero", -32602, code(WalletLinkHub.answer(SITE, "p1w_nativeRequest", noid(B, "0"))));
+        assertEquals("a fraction", -32602, code(WalletLinkHub.answer(SITE, "p1w_nativeRequest", noid(B, "12.5"))));
+        assertEquals("not an address", -32602, code(WalletLinkHub.answer(SITE, "p1w_nativeRequest", noid("o1nope", "5"))));
+        JSONArray extra = noid(B, "5"); extra.getJSONObject(0).getJSONObject("request").put("fee_micronoid", "1");
+        assertEquals("an extra field (the wallet picks the fee)", -32602, code(WalletLinkHub.answer(SITE, "p1w_nativeRequest", extra)));
+        assertEquals("to this wallet itself", -32602, code(WalletLinkHub.answer(SITE, "p1w_nativeRequest", noid(A, "5"))));
+
+        java.util.concurrent.CompletableFuture<JSONObject> reply = java.util.concurrent.CompletableFuture.supplyAsync(() -> { try { return WalletLinkHub.answer(SITE, "p1w_nativeRequest", noid(B, "12500000")); } catch (Exception e) { throw new RuntimeException(e); } });
+        String id = waitFor("request");
+        assertEquals("transfer_noid", WalletLinkHub.view().getJSONObject("request").getJSONObject("request").getString("action"));
+        assertTrue("the payment the site asked for", WalletLinkHub.noidRequestFor(B, new java.math.BigInteger("12500000")));
+        assertFalse("another amount is not it", WalletLinkHub.noidRequestFor(B, new java.math.BigInteger("12500001")));
+        assertFalse("another recipient is not it", WalletLinkHub.noidRequestFor(A, new java.math.BigInteger("12500000")));
+        assertTrue("one waiting request per site", WalletLinkHub.answer(SITE, "p1w_nativeRequest", noid(B, "1")).getJSONObject("error").getString("message").contains("already waiting"));
+        // The site only gets a payment this phone signed to that recipient for exactly that amount.
+        data.put("prepared_payments", new JSONArray().put(new JSONObject().put("txid", "ab".repeat(32)).put("to", B).put("amount", "12.500001"))
+            .put(new JSONObject().put("txid", "cd".repeat(32)).put("to", B).put("amount", "12.500000")));
+        WalletLinkHub.finishRequest(id, "ab".repeat(32));
+        assertEquals("a different amount is a no", 4001, code(reply.get(10, java.util.concurrent.TimeUnit.SECONDS)));
+        for (int k = 0; k < 400 && WalletLinkHub.view().has("request"); k++) Thread.sleep(10);
+        java.util.concurrent.CompletableFuture<JSONObject> again = java.util.concurrent.CompletableFuture.supplyAsync(() -> { try { return WalletLinkHub.answer(SITE, "p1w_nativeRequest", noid(B, "12500000")); } catch (Exception e) { throw new RuntimeException(e); } });
+        WalletLinkHub.finishRequest(waitFor("request"), "cd".repeat(32));
+        assertEquals("cd".repeat(32), again.get(10, java.util.concurrent.TimeUnit.SECONDS).getJSONObject("result").getString("txid"));
+        // Turning the switch off answers a waiting payment request no.
+        java.util.concurrent.CompletableFuture<JSONObject> third = java.util.concurrent.CompletableFuture.supplyAsync(() -> { try { return WalletLinkHub.answer(SITE, "p1w_nativeRequest", noid(B, "7")); } catch (Exception e) { throw new RuntimeException(e); } });
+        waitFor("request");
+        WalletLinkHub.setPayments(SITE, false);
+        assertEquals(4001, code(third.get(10, java.util.concurrent.TimeUnit.SECONDS)));
+        assertEquals("micro from a review amount", "12500000", WalletLinkHub.micro("12.500000").toString());
+        assertNull(WalletLinkHub.micro("12.5000001")); assertNull(WalletLinkHub.micro("-1"));
+    }
+
     @Test public void transferRejectionsEndTheLinkToo() throws Exception {
         links("s1", SITE);
         WalletLinkHub.setConnected(SITE, true); WalletLinkHub.setTrades(SITE, true);

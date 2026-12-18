@@ -1174,7 +1174,24 @@ public final class MainActivity extends Activity {
                     } else if (op.equals("payment_send") && data.optJSONObject("pending_review") != null && data.getJSONObject("pending_review").has("gift_from")) throw new Exception("Payment review has changed");
                     // Like iOS: every send from the phone needs a fresh approval (fingerprint/phone screen lock or the app code).
                     // iOS 75: a payment approved before the tap (same amount, to the tapped phone, within 60 s) uses that approval once.
-                    if (op.equals("payment_send")) { if (!useTapApproval()) confirmUser("Send this payment"); largePaymentPause(data.optJSONObject("pending_review")); }
+                    // 17 Dec (§2): a payment a site or app asked for (transfer_noid) takes the same extra steps as its transfers:
+                    // the key passphrase when one is set, otherwise the recipient's last 4 characters, and above the per-site
+                    // limit (500 NOID) its own confirmation. Nothing about it is trusted from the page.
+                    boolean siteNoid = false; String siteTyped = request.optString("typed_last4").trim(); boolean overLimitOk = request.optBoolean("over_limit_confirmed");
+                    if (op.equals("payment_send")) { request.remove("typed_last4"); request.remove("over_limit_confirmed"); }
+                    if (op.equals("payment_send")) {
+                        JSONObject pr = data.optJSONObject("pending_review");
+                        java.math.BigInteger asked = pr == null || pr.has("gift_from") ? null : WalletLinkHub.micro(pr.optString("amount"));
+                        siteNoid = asked != null && WalletLinkHub.noidRequestFor(pr.optString("to"), asked);
+                        if (siteNoid) {
+                            String to = pr.optString("to");
+                            if (SiteApproval.needsLast4(true, store != null && store.sealed(), to, ownerAddress()) && !SiteApproval.last4Matches(to, siteTyped))
+                                throw new Exception("Type the last 4 characters of the address it goes to.");
+                            if (SiteApproval.overSiteLimit(asked) && !overLimitOk) throw new Exception("This is above the site's limit of 500 NOID. Confirm the amount first.");
+                        }
+                    }
+                    if (op.equals("payment_send")) { if (siteNoid || !useTapApproval()) confirmUser("Send this payment"); largePaymentPause(data.optJSONObject("pending_review")); }
+                    if (siteNoid && store != null && store.sealed() && !passphraseEveryApproval()) confirmPassphrase("Send a payment a website asked for");
                     if (op.equals("asset_send_approve")) {
                         // Rule 4 (11 Dec): a transfer a website asked for needs one more step every time, because the
                         // site's name is claimed, not proven: the key passphrase if one is set, otherwise the last 4
@@ -1229,17 +1246,36 @@ public final class MainActivity extends Activity {
                         catch (java.util.concurrent.RejectedExecutionException busy) { reply(id, failure(new Exception("Busy. Try again in a moment."))); }
                         return;
                     }
+                    if (op.equals("history_insights")) {
+                        // 17 Dec (handoff-all-1217-history-nft-sales-and-token-buys, as iOS 113): explorer-reported history rows
+                        // for this wallet, each read from its transaction body to tell a token buy or an NFT sale from a
+                        // deposit, and who it was with. Display only. Off in Parano1d mode, with App VPN and with address
+                        // lookups off. At most 12 new bodies and 10 listing lookups per call; answers are kept in memory.
+                        if (data.optBoolean("paranoid_mode") || routeOn() || !privacyAllows("server_lookups"))
+                            throw new Exception("Explorer history is off in Parano1d mode, while App VPN is on, and when address lookups are off.");
+                        final String me = ownerAddress();
+                        final JSONArray listings = request.optJSONArray("listings") == null ? new JSONArray() : request.getJSONArray("listings");
+                        try { assetWorker.execute(() -> { try { reply(id, success(historyInsights(me, listings))); } catch (Exception failed) { reply(id, failure(failed)); } }); }
+                        catch (java.util.concurrent.RejectedExecutionException busy) { reply(id, failure(new Exception("Busy. Try again in a moment."))); }
+                        return;
+                    }
                     if (op.equals("social_feed")) {
                         // 13 Dec (Social screen): the website's own cached, curated $NOID feed. Public data only; the request
                         // carries nothing about the wallet. Not in Parano1d mode, and not while App VPN is on (it would go
                         // around the tunnel).
-                        final String window = request.optString("window", "6w");
-                        if (!window.matches("7d|30d|6w|all")) throw new Exception("Unknown window.");
+                        final String window = request.optString("window", "7d");
+                        if (!SocialWindow.valid(window)) throw new Exception("Unknown window.");
                         if (data.optBoolean("paranoid_mode")) throw new Exception("Social is off in Parano1d mode: it would call our server.");
                         if (routeOn()) throw new Exception("Social is off while App VPN is on.");
                         try { assetWorker.execute(() -> { try {
-                            JSONObject feed = explorerJson("https://parano1dworld.com/api/explorer/social?window=" + window + "&sort=reposts");
-                            if (!feed.optBoolean("ok", true)) throw new Exception("Social is unavailable right now.");
+                            // 17 Dec: 90d falls back to all while the website refuses it (SocialWindow.attempts).
+                            JSONObject feed = null; Exception last = null;
+                            for (String asked : SocialWindow.attempts(window)) try {
+                                JSONObject got = explorerJson("https://parano1dworld.com/api/explorer/social?window=" + asked + "&sort=reposts");
+                                if (!got.optBoolean("ok", true)) throw new Exception("Social is unavailable right now.");
+                                feed = got; break;
+                            } catch (Exception refused) { last = refused; }
+                            if (feed == null) throw last;
                             reply(id, success(feed));
                         } catch (Exception failed) { reply(id, failure(new Exception("Social is unavailable right now. Try again later."))); } }); }
                         catch (java.util.concurrent.RejectedExecutionException busy) { reply(id, failure(new Exception("Busy. Try again in a moment."))); }
@@ -1633,7 +1669,7 @@ public final class MainActivity extends Activity {
     /** Offline mode or App VPN is on right now (false while the wallet has not loaded; callers also keep the saved answer). */
     static boolean networkBlockedNow() { JSONObject loaded = data; return loaded != null && (loaded.optBoolean("offline_mode") || (loaded.optBoolean("protected_route") && !vpnDirect)); }
     private static final Set<String> OFFLINE_BLOCKED = new HashSet<>(java.util.Arrays.asList("sync", "payment_preview", "payment_send", "receipt_verify", "broadcast_preview", "broadcast_send",
-        "asset_sync", "asset_send_prepare", "asset_send_approve", "asset_send_retry", "asset_reconcile", "asset_media", "asset_image", "usd_quote", "explorer_balance", "gift_card_held", "social_feed", "explorer_tx",
+        "asset_sync", "asset_send_prepare", "asset_send_approve", "asset_send_retry", "asset_reconcile", "asset_media", "asset_image", "usd_quote", "explorer_balance", "gift_card_held", "social_feed", "history_insights", "explorer_tx",
         "mining_status", "mining_pair", "mining_command", "mining_tune", "moderation_refresh", "gift_check", "charge_create", "charge_check", "merch_balance", "gift_card_next", "gift_card_find", "app_store_link", "wallet_link_open", "wallet_link_accept"));
     /** The address Home, NFTs and the explorer estimate show: the wallet's, or the watched one. */
     /** iOS 225 "Into": a gift card may be claimed into any wallet or account on this phone (never a typed address). */
@@ -2507,6 +2543,55 @@ public final class MainActivity extends Activity {
     private void clearGiftView() {
         File chain = new File(getFilesDir(), "chain");
         for (String name : new String[]{"gift-wallet-view.json", "gift-p2p-wallet.json"}) { File f = new File(chain, name); if (f.isFile() && !f.delete()) f.deleteOnExit(); }
+    }
+    private static final java.util.Map<String, JSONObject> INSIGHTS = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.Map<String, JSONObject> LISTING_OUTPUTS = new java.util.concurrent.ConcurrentHashMap<>();
+    /** 17 Dec: rows from the explorer's address page with an insight each (see HistoryInsights). Display only. */
+    static JSONObject historyInsights(String me, JSONArray listings) throws Exception {
+        JSONObject page = explorerAddress(me);
+        JSONArray history = page.optJSONObject("activity") == null ? null : page.getJSONObject("activity").optJSONArray("transactions");
+        JSONArray rows = new JSONArray();
+        int bodies = 0, lookups = 0;
+        for (int i = 0; history != null && i < history.length() && i < 100; i++) {
+            JSONObject h = history.optJSONObject(i);
+            if (h == null) continue;
+            String txid = h.optString("txid"), received = h.optString("address_received_micronoid"), spent = h.optString("address_spent_micronoid");
+            if (!txid.matches("[0-9a-f]{64}") || !received.matches("[0-9]{1,18}") || !spent.matches("[0-9]{1,18}")) continue;
+            JSONObject row = new JSONObject().put("txid", txid).put("height", h.optLong("height")).put("received_micro", received)
+                .put("spent_micro", spent).put("coinbase", h.optBoolean("coinbase"));
+            String key = me + ":" + txid;
+            JSONObject insight = INSIGHTS.get(key);
+            if (insight == null && bodies < 12 && Long.parseLong(received) > 0) {
+                bodies++;
+                try {
+                    JSONObject body = explorerJson("https://parano1dworld.com/api/explorer/tx?id=" + txid);
+                    insight = HistoryInsights.classify(body, me, txid, Long.parseLong(received), Long.parseLong(spent));
+                    if (insight != null) INSIGHTS.put(key, insight);
+                } catch (Exception unavailable) { /* shown as a plain row; asked again next time */ }
+            }
+            if (insight != null && "nft_sale".equals(insight.optString("kind")) && !insight.has("collection_id") && insight.has("listing_slot")) {
+                for (int j = 0; j < listings.length() && j < 300; j++) {
+                    JSONObject l = listings.optJSONObject(j);
+                    String root = l == null ? "" : l.optString("root");
+                    if (!root.matches("[0-9a-f]{64}") || !insight.optString("price_micro").equals(l.optString("ask_micronoid"))) continue;
+                    JSONObject answer = LISTING_OUTPUTS.get(root);
+                    if (answer == null) {
+                        if (lookups >= 10) continue;
+                        lookups++;
+                        try { answer = explorerJson("https://parano1dworld.com/api/explorer/output/" + root); LISTING_OUTPUTS.put(root, answer); }
+                        catch (Exception notIndexed) { continue; }
+                    }
+                    if (HistoryInsights.listingMatches(answer, root, insight.optLong("listing_slot", -1), insight.optLong("height", 0))) {
+                        for (String k : new String[]{"collection_id", "serial", "metadata_hash", "collection_hash"}) if (l.has(k)) insight.put(k, l.optString(k));
+                        insight.put("listing_root", root);
+                        break;
+                    }
+                }
+            }
+            if (insight != null) row.put("insight", insight);
+            rows.put(row);
+        }
+        return new JSONObject().put("address", me).put("rows", rows).put("fetched_ms", System.currentTimeMillis());
     }
     /** iOS 188 item 52 / ExplorerClient.address: display-only balance from the public explorer. Never cached to disk. */
     /** The public explorer's address page (balance and recent transactions). Never cached; off in Parano1d mode and with App VPN. */
@@ -3517,7 +3602,7 @@ public final class MainActivity extends Activity {
                 data.put("gift_cards", list); store.save(data); return new JSONObject().put("cards", list);
             }
             case "wallet_link_open": requireWalletLink(); return WalletLinkHub.open(request.optString("text"));
-            case "wallet_link_accept": requireWalletLink(); return WalletLinkHub.accept(request.optString("sid"), request.optBoolean("allow_trades"));
+            case "wallet_link_accept": requireWalletLink(); return WalletLinkHub.accept(request.optString("sid"), request.optBoolean("allow_trades"), request.optBoolean("allow_payments"));
             case "wallet_link_trades": {
                 // Per-site switch for transfer approvals; turning it on needs a fresh approval (it lets a site ask to move assets).
                 requireWalletLink();
@@ -3525,6 +3610,14 @@ public final class MainActivity extends Activity {
                 if (!WalletLinkHub.isConnected(origin) && !WalletLink.originOk(origin)) throw new Exception("Unknown site.");
                 if (request.optBoolean("enabled")) confirmUser("Allow transfer approvals from " + WalletLink.host(origin));
                 WalletLinkHub.setTrades(origin, request.optBoolean("enabled")); return view();
+            }
+            case "wallet_link_payments": {
+                // 17 Dec (§2): per-site switch for plain NOID payment requests; turning it on needs a fresh approval.
+                requireWalletLink();
+                String origin = request.optString("origin");
+                if (!WalletLinkHub.isConnected(origin) && !WalletLink.originOk(origin)) throw new Exception("Unknown site.");
+                if (request.optBoolean("enabled")) confirmUser("Allow payment requests from " + WalletLink.host(origin));
+                WalletLinkHub.setPayments(origin, request.optBoolean("enabled")); return view();
             }
             case "wallet_link_request_done": requireWalletLink(); WalletLinkHub.finishRequest(request.optString("id"), request.optString("txid", null)); return view();
             case "wallet_link_cancel": requireWalletLink(); WalletLinkHub.cancel(); return view();

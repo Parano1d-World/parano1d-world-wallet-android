@@ -101,4 +101,22 @@ public class WalletLinkTest {
         assertFalse(WalletLink.idle(s, 1000 + WalletLink.IDLE_MS));
         assertTrue(WalletLink.idle(s, 1001 + WalletLink.IDLE_MS));
     }
+
+    /** 17 Dec (§1/§3): a native desktop app's id links like a site but is never shown as checked. */
+    @Test public void aDesktopAppIdLinksButIsNeverChecked() throws Exception {
+        assertTrue(WalletLink.originOk("app:no1dswap")); assertTrue(WalletLink.originOk("app:test-app"));
+        for (String bad : new String[]{"app:ab", "app:No1dSwap", "app:no1d_swap", "app:" + "a".repeat(33), "app://no1dswap", "app:no1dswap.com"}) assertFalse(bad, WalletLink.originOk(bad));
+        assertEquals("no1dswap (desktop app)", WalletLink.host("app:no1dswap"));
+        assertNull("an app may link", WalletLink.neverReason("app:no1dswap"));
+        assertFalse("never a checked site", WalletLink.verifiedSite("app:no1dswap"));
+        assertTrue("the Link screen says the name isn't checked", WalletLink.warnings("app:no1dswap").contains(WalletLink.APP_NOTE));
+        assertTrue(WalletLink.warnings("https://example.org").isEmpty());
+        assertFalse(WalletLink.warnings("app:no1dswap").contains(WalletLink.APP_NAME_NOTE));
+        for (String look : new String[]{"app:parano1d-wallet", "app:my-paranoid", "app:noidswap"}) assertTrue(look, WalletLink.warnings(look).contains(WalletLink.APP_NAME_NOTE));
+        // The app id is mixed into the keys exactly as an origin is.
+        java.security.KeyPair site = WalletLink.newKeyPair(), me = WalletLink.newKeyPair();
+        String pub = WalletLink.b64u(WalletLink.x963((java.security.interfaces.ECPublicKey) site.getPublic())), sid = WalletLink.b64u(new byte[16]);
+        WalletLink.Keys app = WalletLink.derive(me, pub, sid, "app:no1dswap"), web = WalletLink.derive(me, pub, sid, "https://no1dswap.com");
+        assertNotEquals(app.code, web.code);
+    }
 }

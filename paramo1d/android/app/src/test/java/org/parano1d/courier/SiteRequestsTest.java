@@ -45,4 +45,19 @@ public class SiteRequestsTest {
         assertNull(SiteRequests.cleanLock(missing));
         assertNull("never a transfer", SiteRequests.clean(good));
     }
+
+    @Test public void aNoidPaymentIsExactlyRecipientAndAmount() throws Exception {
+        String to = "o1nlk24kspy066fhe68kukqmjv6du082utgsld48ns74mp9ar7f8dq3cndeu";
+        JSONObject ok = SiteRequests.cleanNoid(new JSONObject().put("action", "transfer_noid").put("recipient", to).put("amount_micronoid", "500000001"));
+        assertEquals("500000001", ok.getString("amount_micronoid")); assertEquals(to, ok.getString("recipient"));
+        assertNull(SiteRequests.cleanNoid(new JSONObject().put("action", "transfer_noid").put("recipient", to).put("amount_micronoid", 5)));
+        assertNull(SiteRequests.cleanNoid(new JSONObject().put("action", "transfer_noid").put("recipient", to).put("amount_micronoid", "05")));
+        assertNull(SiteRequests.cleanNoid(new JSONObject().put("action", "transfer_noid").put("recipient", to).put("amount_micronoid", "123456789012345678901")));
+        assertNotNull("20 digits", SiteRequests.cleanNoid(new JSONObject().put("action", "transfer_noid").put("recipient", to).put("amount_micronoid", "12345678901234567890")));
+        assertNull(SiteRequests.cleanNoid(new JSONObject().put("action", "transfer_noid").put("recipient", to)));
+        assertNull(SiteRequests.cleanNoid(new JSONObject().put("action", "transfer_noid").put("recipient", to).put("amount_micronoid", "5").put("memo", "x")));
+        assertNull(SiteRequests.cleanNoid(new JSONObject().put("action", "transfer_token").put("recipient", to).put("amount_micronoid", "5")));
+        assertNull(SiteRequests.cleanNoid("transfer_noid"));
+        assertNull("not a token transfer", SiteRequests.clean(new JSONObject().put("action", "transfer_noid").put("recipient", to).put("amount_micronoid", "5")));
+    }
 }

@@ -3,7 +3,8 @@
 // request, "Back to <site>", Disconnect, in both editions (Play since 9 Dec). The protocol itself is WalletLinkTest.
 const assert = require('node:assert/strict');
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
-const { bridge, server } = require('./ui.test.cjs');
+const path = require('node:path');
+const { bridge, server, output } = require('./ui.test.cjs');
 const LINK = 'https://parano1dworld.com/walletlink#p1wc1.AAECAwQFBgcICQoLDA0ODw.BGv4XV_oRZixDKYZnsCczX013NcZX90dx3N6DGcAbvJRuVLyXuwd7tH8oZGDiZBGY1fTFK37fpdguNmvyPOala0';
 async function extras(page) {
   await page.addInitScript(() => {
@@ -24,6 +25,9 @@ async function extras(page) {
       if (r.op === 'asset_send_approve') return reply(id, { txid: 'cd'.repeat(32), submitted: true });
       if (r.op === 'asset_pending') return reply(id, { entries: [] });
       if (r.op === 'wallet_link_request_done') { delete w.request; return reply(id, s); }
+      if (r.op === 'payment_preview') { const amount = window.testPreviewAmount || r.amount; return reply(id, { review_id: 'pv1', to: r.address, amount, fee: '0.009000', total: (Number(amount) + 0.009).toFixed(6) }); }
+      if (r.op === 'payment_send') return reply(id, { txid: 'ef'.repeat(32), submitted: true, state: s });
+      if (r.op === 'wallet_link_payments') { w.links.forEach(l => { if (l.origin === r.origin) l.payments = r.enabled; }); return reply(id, s); }
       if (r.op === 'wallet_link_trades') { w.links.forEach(l => { if (l.origin === r.origin) l.trades = r.enabled; }); return reply(id, s); }
       if (r.op === 'wallet_link_disconnect') { w.links = w.links.filter(l => l.sid !== r.sid); return reply(id, s); }
       if (r.op === 'wallet_link_lock_time') { w.lock_seconds = r.seconds; return reply(id, s); }
@@ -127,6 +131,47 @@ async function extras(page) {
     assert.equal((await calls(page, 'asset_send_prepare')).length, before, 'nothing planned');
     checks.push('A site’s plain transfer to this same wallet is refused before any plan (a stake must be a lock_token request)');
 
+    // 17 Dec (handoff-all-1217-walletlink-native-apps-and-noid-send §2/§3): a desktop app asks for a plain NOID payment.
+    await page.evaluate(TO => { testState.wallet_link.request = { id: 'r4', origin: 'app:no1dswap', host: 'no1dswap (desktop app)', request: { action: 'transfer_noid', recipient: TO, amount_micronoid: '600000000' } }; paramo1dUpdate(JSON.parse(JSON.stringify(testState))); }, TO);
+    await page.locator('#noid-site').waitFor();
+    const preview = (await calls(page, 'payment_preview')).at(-1);
+    assert.equal(preview.address, TO); assert.equal(preview.amount, '600.000000'); assert.equal(preview.allow_max, false, 'the wallet picks the fee and coins, never Max');
+    const sheet = await page.locator('#modal').innerText();
+    for (const line of ['Check this payment request', 'Requested by', 'no1dswap (desktop app)', 'isn’t checked by a browser', 'Full address', '600.000000', '0.009000', 'Type the last 4 characters', 'more than this site’s limit of 500 NOID'])
+      assert.ok(sheet.includes(line), `NOID request review shows "${line}"`);
+    await page.click('#sheet-approve'); await page.click('#sheet-approve');
+    await page.waitForTimeout(200);
+    assert.equal((await calls(page, 'payment_send')).length, 0, 'nothing is signed without the last 4 characters');
+    await page.fill('#noid-site-last4', TO.slice(-4));
+    await page.click('#sheet-approve');
+    await page.waitForTimeout(200);
+    assert.equal((await calls(page, 'payment_send')).length, 0, 'nor above the limit without its own confirmation');
+    await page.check('#noid-site-limit');
+    await page.click('#sheet-approve');
+    await page.waitForFunction(() => testCalls.filter(c => c.op === 'wallet_link_request_done').length === 4);
+    const paid = (await calls(page, 'payment_send')).at(-1);
+    assert.equal(paid.typed_last4, TO.slice(-4)); assert.equal(paid.over_limit_confirmed, true);
+    done = (await calls(page, 'wallet_link_request_done')).at(-1);
+    assert.equal(done.id, 'r4'); assert.equal(done.txid, 'ef'.repeat(32));
+    await page.screenshot({ path: path.join(output, 'walletlink-noid-request.png') });
+    await page.evaluate(() => { if ($('modal').open) $('modal').close(); });
+    // A plan that differs from the request is never shown or signed.
+    const sends = (await calls(page, 'payment_send')).length;
+    await page.evaluate(TO => { window.testPreviewAmount = '5.000001'; testState.wallet_link.request = { id: 'r5', origin: 'https://parano1dworld.com', host: 'parano1dworld.com', request: { action: 'transfer_noid', recipient: TO, amount_micronoid: '5000000' } }; paramo1dUpdate(JSON.parse(JSON.stringify(testState))); }, TO);
+    await page.waitForFunction(() => testCalls.filter(c => c.op === 'wallet_link_request_done').length === 5);
+    done = (await calls(page, 'wallet_link_request_done')).at(-1);
+    assert.equal(done.id, 'r5'); assert.equal(done.txid, undefined); assert.equal((await calls(page, 'payment_send')).length, sends);
+    await page.evaluate(() => { delete window.testPreviewAmount; });
+    // Closing the review answers no.
+    await page.evaluate(TO => { testState.wallet_link.request = { id: 'r6', origin: 'https://parano1dworld.com', host: 'parano1dworld.com', request: { action: 'transfer_noid', recipient: TO, amount_micronoid: '5000000' } }; paramo1dUpdate(JSON.parse(JSON.stringify(testState))); }, TO);
+    await page.locator('#noid-site').waitFor();
+    assert.equal(await page.locator('#noid-site-limit-row').count(), 0, 'no limit step at or under 500 NOID');
+    assert.match(await page.locator('#noid-site-warning').innerText(), /A website asked for this payment/);
+    await page.evaluate(() => $('modal').close());
+    await page.waitForFunction(() => testCalls.filter(c => c.op === 'wallet_link_request_done').length === 6);
+    assert.equal((await calls(page, 'wallet_link_request_done')).at(-1).txid, undefined);
+    checks.push('A site’s or desktop app’s NOID payment request (transfer_noid): the wallet’s own Send review with who asks (app label), full address, amount, fee and total; last 4 characters; its own confirmation above 500 NOID; only then signed, and the txid goes back; a plan that differs or closing answers no');
+
     await page.evaluate(() => { window.testOrigin = 'https://parano1dworld-evil.com'; WalletLinkUI.open('x'); });
     await page.locator('.wl-warning').first().waitFor();
     assert.equal(await page.locator('#wl-verified').count(), 0, 'no checked-site line for a look-alike');
@@ -140,7 +185,9 @@ async function extras(page) {
     assert.match(await page.locator('.wl-row').first().innerText(), /Connected · code 482 266/);
     await page.locator('.wl-transfers-toggle').first().check();
     assert.equal((await calls(page, 'wallet_link_trades')).at(-1).enabled, true);
-    checks.push('Per-site “Transfer requests” switch in Website sessions');
+    await page.locator('.wl-payments-toggle').first().check();
+    assert.equal((await calls(page, 'wallet_link_payments')).at(-1).enabled, true);
+    checks.push('Per-site “Transfer requests” and “Allow payment requests” switches in Website sessions');
     // 14 Dec (owner, as iOS 98/295): Disconnect sites when locked, 15 minutes by default.
     const lockRows = await page.locator('button[id^="wl-lock-"]').evaluateAll(n => n.map(x => [x.id, x.getAttribute('aria-checked') || (x.classList.contains('checked') ? 'true' : '')]));
     assert.deepEqual(lockRows.map(r => r[0]), ['wl-lock-0', 'wl-lock-120', 'wl-lock-900', 'wl-lock-3600', 'wl-lock-never']);

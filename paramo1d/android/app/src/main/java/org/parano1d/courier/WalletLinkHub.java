@@ -154,7 +154,7 @@ final class WalletLinkHub {
         if (on) next.put(entry);
         host.data().put("link_connected", next);
         // A different wallet than before: transfer approvals for this site start switched off again.
-        if (otherAddress) { JSONArray t = host.data().optJSONArray("link_trades"), keep = new JSONArray(); for (int i = 0; t != null && i < t.length(); i++) if (!origin.equals(t.optString(i))) keep.put(t.optString(i)); host.data().put("link_trades", keep); }
+        if (otherAddress) { JSONArray t = host.data().optJSONArray("link_trades"), keep = new JSONArray(); for (int i = 0; t != null && i < t.length(); i++) if (!origin.equals(t.optString(i))) keep.put(t.optString(i)); host.data().put("link_trades", keep); dropPayments(origin); }
     }
 
     /** Per-site switch for transfer approvals ("link_trades"); off until the person turns it on for that site. */
@@ -171,6 +171,46 @@ final class WalletLinkHub {
         host.save();
     }
 
+    /** 17 Dec (§2): per-site switch for plain NOID payment requests ("link_payments"); off until the person turns it on. */
+    static synchronized boolean paymentsAllowed(String origin) throws Exception {
+        JSONArray a = host.data().optJSONArray("link_payments"); if (a == null) return false;
+        for (int i = 0; i < a.length(); i++) if (origin.equals(a.optString(i))) return true; return false;
+    }
+    static synchronized void setPayments(String origin, boolean on) throws Exception {
+        dropPayments(origin);
+        if (on) host.data().getJSONArray("link_payments").put(origin);
+        if (!on && pendingRequest != null && origin.equals(pendingRequest.optString("origin")) && requestAnswer != null
+            && pendingRequest.optJSONObject("request") != null && "transfer_noid".equals(pendingRequest.getJSONObject("request").optString("action"))) requestAnswer.complete(null);
+        host.save();
+    }
+    private static void dropPayments(String origin) throws Exception {
+        JSONArray a = host.data().optJSONArray("link_payments"), next = new JSONArray();
+        for (int i = 0; a != null && i < a.length(); i++) if (!origin.equals(a.optString(i))) next.put(a.optString(i));
+        host.data().put("link_payments", next);
+    }
+    /** A payment a site asked for, waiting now, to this recipient for exactly this many micro-NOID. */
+    static synchronized boolean noidRequestFor(String recipient, java.math.BigInteger micro) {
+        if (pendingRequest == null || recipient == null || micro == null) return false;
+        JSONObject r = pendingRequest.optJSONObject("request");
+        return r != null && "transfer_noid".equals(r.optString("action")) && recipient.equals(r.optString("recipient")) && micro.toString().equals(r.optString("amount_micronoid"));
+    }
+    /** Micro-NOID from a review's "12.500000" amount, or null. */
+    static java.math.BigInteger micro(String noid) {
+        if (noid == null || !noid.matches("[0-9]{1,13}(\\.[0-9]{1,6})?")) return null;
+        return new BigDecimal(noid).movePointRight(6).toBigIntegerExact();
+    }
+    /** A site's NOID request is answered only with a payment this phone signed to that recipient for exactly that amount. */
+    static boolean noidTxMatches(JSONObject request, JSONArray prepared, String txid) {
+        if (request == null || prepared == null || txid == null || !txid.matches("[0-9a-f]{64}")) return false;
+        for (int i = 0; i < prepared.length(); i++) {
+            JSONObject p = prepared.optJSONObject(i);
+            if (p == null || !txid.equals(p.optString("txid"))) continue;
+            java.math.BigInteger m = micro(p.optString("amount"));
+            return request.optString("recipient").equals(p.optString("to")) && m != null && m.toString().equals(request.optString("amount_micronoid"));
+        }
+        return false;
+    }
+
     /** For the page: links, the offer waiting for Link, an address request waiting for an answer, and a notice. */
     static synchronized JSONObject view() throws Exception {
         JSONObject v = new JSONObject();
@@ -180,7 +220,8 @@ final class WalletLinkHub {
             list.put(new JSONObject().put("sid", s.getString("sid")).put("origin", s.getString("origin")).put("host", WalletLink.host(s.getString("origin")))
                 .put("code", s.optString("code")).put("linked_ms", s.optLong("linked_ms")).put("active_ms", s.optLong("active_ms"))
                 .put("reconnecting", Boolean.TRUE.equals(reconnecting.get(s.getString("sid"))))
-                .put("connected", isConnected(s.getString("origin"))).put("trades", tradesAllowed(s.getString("origin"))));
+                .put("connected", isConnected(s.getString("origin"))).put("trades", tradesAllowed(s.getString("origin")))
+                .put("payments", paymentsAllowed(s.getString("origin"))).put("app", WalletLink.isApp(s.getString("origin"))));
         }
         v.put("links", list);
         v.put("lock_seconds", lockSeconds());
@@ -226,7 +267,9 @@ final class WalletLinkHub {
     static synchronized void cancel() { offer = null; }
 
     /** The person pressed Link: only now does anything leave the phone (the hello, sealed). */
-    static JSONObject accept(String sid, boolean allowTrades) throws Exception {
+    static JSONObject accept(String sid, boolean allowTrades) throws Exception { return accept(sid, allowTrades, false); }
+    /** 17 Dec (§2): the link screen's "Allow payment requests from this site" (off unless ticked). */
+    static JSONObject accept(String sid, boolean allowTrades, boolean allowPayments) throws Exception {
         Offer o;
         synchronized (WalletLinkHub.class) {
             o = offer; if (o == null || !o.link.sid.equals(sid)) throw new Exception("This link is no longer waiting. Scan the site's code again.");
@@ -242,6 +285,7 @@ final class WalletLinkHub {
         endLinksFor(o.origin);
         synchronized (WalletLinkHub.class) { setConnected(o.origin, false); links().put(session); lastLinked = sid; host.save(); }
         setTrades(o.origin, allowTrades && WalletLink.warnings(o.origin).isEmpty());
+        setPayments(o.origin, allowPayments);
         start(sid);
         host.changed();
         return view();
@@ -266,7 +310,7 @@ final class WalletLinkHub {
                 host.data().put("wallet_links", next);
                 boolean other = false; for (int i = 0; i < next.length(); i++) if (origin.equals(next.getJSONObject(i).optString("origin"))) other = true;
                 if (!other) refusals.clear(origin);
-                if (!other) { setConnected(origin, false); JSONArray t = host.data().optJSONArray("link_trades"), keep = new JSONArray(); for (int i = 0; t != null && i < t.length(); i++) if (!origin.equals(t.optString(i))) keep.put(t.optString(i)); host.data().put("link_trades", keep); }
+                if (!other) { setConnected(origin, false); JSONArray t = host.data().optJSONArray("link_trades"), keep = new JSONArray(); for (int i = 0; t != null && i < t.length(); i++) if (!origin.equals(t.optString(i))) keep.put(t.optString(i)); host.data().put("link_trades", keep); dropPayments(origin); }
                 if (pendingRequest != null && origin.equals(pendingRequest.optString("origin")) && requestAnswer != null) requestAnswer.complete(null);
                 Thread t = listeners.remove(sid); if (t != null) t.interrupt();
                 reconnecting.remove(sid);
@@ -288,7 +332,7 @@ final class WalletLinkHub {
         ask = null;
         if (requestAnswer != null) requestAnswer.complete(null);
         pendingRequest = null;
-        if (target != null) { target.remove("wallet_links"); target.remove("link_connected"); target.remove("link_trades"); }
+        if (target != null) { target.remove("wallet_links"); target.remove("link_connected"); target.remove("link_trades"); target.remove("link_payments"); }
     }
 
     /** After unlock: drop links idle for 24 h, and listen on the rest. */
@@ -547,6 +591,16 @@ final class WalletLinkHub {
                 // ONE staking (13 Dec): a lock is not a trade, so the trade switch doesn't decide it. This wallet's SDK has no
                 // lock plan it can review, and it never signs a plan it can't check.
                 Object lockRaw = firstEarly instanceof JSONObject ? ((JSONObject) firstEarly).opt("request") : null;
+                // 17 Dec (§2): a plain NOID send is not a trade either. Off by default per site or app; the wallet's own
+                // Send review, with the extra checks for a site's request, and one waiting request per site.
+                if ("transfer_noid".equals(SiteRequests.action(lockRaw))) {
+                    if (!paymentsAllowed(origin)) return error(4200, "Payment requests from this site are switched off in this wallet (Settings → Privacy and network → Website sessions).");
+                    JSONObject pay = SiteRequests.cleanNoid(lockRaw);
+                    if (pay == null) return error(-32602, "This payment request is not one the wallet can check. Nothing was signed.");
+                    if (!host.data().has("seed_hex")) return error(4100, "This wallet can't sign. Import a signing wallet first.");
+                    if (pay.getString("recipient").equals(host.address())) return error(-32602, "That is this wallet's own address.");
+                    return waitForApproval(origin, pay);
+                }
                 if ("lock_token".equals(SiteRequests.action(lockRaw))) {
                     if (!AssetSend.stakingApprovals) return error(4200, "This wallet does not offer staking yet. Nothing was signed.");
                     JSONObject lock = SiteRequests.cleanLock(lockRaw);
@@ -574,6 +628,9 @@ final class WalletLinkHub {
         synchronized (WalletLinkHub.class) {
             if (pendingRequest == null || !pendingRequest.optString("id").equals(id) || requestAnswer == null || requestAnswer.isDone()) return;
             boolean sent = txid != null && txid.matches("[0-9a-f]{64}");
+            JSONObject asked = pendingRequest.optJSONObject("request");
+            if (sent && asked != null && "transfer_noid".equals(asked.optString("action")))
+                try { sent = noidTxMatches(asked, host.data().optJSONArray("prepared_payments"), txid); } catch (Exception unreadable) { sent = false; }
             origin = pendingRequest.optString("origin");
             end = !sent && refusals.refused(origin, System.currentTimeMillis());
             requestAnswer.complete(sent ? txid : null);

@@ -30,6 +30,10 @@
 .social-heat i.on{background:var(--green)}
 .social-chart{width:100%;height:auto;display:block}
 .social-chart rect{fill:var(--green)}
+.social-chart{touch-action:pan-y;cursor:crosshair}
+.social-chart rect.social-chart-hit{fill:transparent}
+.social-chart rect.on{fill:currentColor}
+.social-day-value{min-height:1.4em;margin:0 0 6px}
 .social-chart-axis{display:flex;justify-content:space-between;font:10px var(--mono);margin-top:4px}
 .text-button.inline{padding:0}
 /* Narrow screens with five or six tabs: smaller labels so none is cut off. */
@@ -62,6 +66,15 @@
 .tx-coin b{font:700 16px var(--mono);color:var(--ink)}
 .tx-coin i{position:absolute;right:-4px;bottom:-4px;width:20px;height:20px;border-radius:50%;background:var(--paper);border:1px solid var(--line);display:inline-flex;align-items:center;justify-content:center}
 .tx-coin i .icon{width:12px;height:12px}
+.compact-row .history-icon.coin{background:var(--green);border-color:var(--ink)}
+.compact-row .history-icon.coin b{font:700 13px var(--mono);color:var(--ink)}
+.compact-row .history-icon.nft-sold{position:relative;border-radius:8px;overflow:visible}
+.compact-row .history-icon.nft-sold img{width:100%;height:100%;object-fit:cover;border-radius:8px}
+.history-badge{position:absolute;right:-5px;bottom:-5px;width:16px;height:16px;border-radius:50%;background:var(--green);border:1px solid var(--ink);display:inline-flex;align-items:center;justify-content:center}
+.history-badge .icon{width:10px;height:10px}
+.nft-sale-art{width:56px;height:56px;border-radius:10px;overflow:hidden;flex-shrink:0;border:1px solid var(--line)}
+.nft-sale-art img{width:100%;height:100%;object-fit:cover}
+.history-line{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .stake-amount strong{font-size:15px}
 /* 15 Dec: token rows never run into each other (narrow phones, large text). */
 .token-row>span:nth-child(2){min-width:0;overflow:hidden}
@@ -125,3 +138,4 @@
 .combine-summary{margin:8px 0 0;padding-left:18px;font-size:14px}
 .combine-sections small,.combine-space small{display:block;margin-top:4px}
 .combine-caps{text-transform:uppercase}
+.wl-app-icon{width:32px;height:32px;border-radius:8px;border:1px solid var(--line);display:inline-flex;align-items:center;justify-content:center;flex:none;margin-right:10px}

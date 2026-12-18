@@ -29,4 +29,10 @@ public class SiteApprovalTest {
         assertFalse(SiteApproval.last4Matches("abc", "abc"));
         assertFalse(SiteApproval.last4Matches(null, "wxyz"));
     }
+
+    @Test public void aSitesPaymentAboveFiveHundredNoidNeedsItsOwnConfirmation() {
+        assertFalse(SiteApproval.overSiteLimit(new java.math.BigInteger("500000000")));
+        assertTrue(SiteApproval.overSiteLimit(new java.math.BigInteger("500000001")));
+        assertFalse(SiteApproval.overSiteLimit(null));
+    }
 }

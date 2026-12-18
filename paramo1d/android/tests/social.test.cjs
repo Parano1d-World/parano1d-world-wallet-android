@@ -74,13 +74,13 @@ const FEED = {
     assert.equal(await tabButton.evaluate(b => b.classList.contains('active')), true, 'the extra tab is shown as active');
     assert.equal(await page.locator('#wallet-panel').isHidden(), true);
     const first = await calls('social_feed');
-    assert.equal(first.length, 1); assert.equal(first[0].window, '6w');
+    assert.equal(first.length, 1); assert.equal(first[0].window, '7d', 'opens on 7D, like iOS');
     const text = await page.locator('#social-panel').innerText();
     for (const line of ['Community activity. Not advice.', 'Sample data', 'support@koajent.com', '40', '+100%', 'Alpha', '@alpha_one', 'TOP VOICES', 'MOST REPOSTED', 'Most reposted $NOID post', 'No recent posts.'])
       assert.ok(text.includes(line), `Social shows "${line}"`);
     assert.ok(!/\bshit\b/i.test(text), 'offensive word masked'); assert.ok(text.includes('Holy •••• $NOID'), 'masked with bullets of the same length');
     assert.ok(!/price|buy|\$[0-9]/i.test(text), 'no price or buy wording');
-    assert.equal(await page.locator('.social-chart rect').count(), 7, 'history chart, one bar per day');
+    assert.equal(await page.locator('.social-chart rect:not(.social-chart-hit)').count(), 7, 'history chart, one bar per day');
     assert.equal(await page.locator('.social-heat').count(), 2, 'posting days for each voice');
     await page.screenshot({ path: path.join(output, 'social.png'), fullPage: true });
     checks.push('Social: totals vs the previous window, posts from tracked accounts, most reposted, top voices with days, history; “Sample data”; not advice; contact line; no prices');
@@ -114,11 +114,33 @@ const FEED = {
     checks.push('Play edition: posts naming the other wallet site are left out');
 
     // Windows.
-    await page.click('.social-windows [data-window="7d"]');
-    await page.waitForFunction(() => window.testCalls.filter(c => c.op === 'social_feed').length === 2);
-    assert.equal((await calls('social_feed')).pop().window, '7d');
-    await page.locator('.social-windows [data-window="7d"][aria-pressed="true"]').waitFor();
-    checks.push('7D / 30D / 6W / All ask for that window');
+    // 17 Dec (owner: hover is fine, no need to click): touch and slide along the day bars shows each day's number.
+    assert.match(await page.locator('#social-day-value').innerText(), /Touch and slide/);
+    await page.locator('.social-chart').scrollIntoViewIfNeeded();
+    const box = await page.locator('.social-chart').boundingBox();
+    const xOf = (i) => box.x + box.width * (i + 0.5) / 7, y = box.y + box.height - 2;
+    await page.mouse.move(xOf(3), y); await page.mouse.down();
+    assert.equal(await page.locator('#social-day-value').innerText(), `${days[3]} · 9 posts`);
+    assert.equal(await page.locator('.social-chart rect.on').count(), 1);
+    await page.locator('.social-chart-wrap').screenshot({ path: path.join(output, 'social-day.png') });
+    await page.mouse.move(xOf(1), y);
+    assert.equal(await page.locator('#social-day-value').innerText(), `${days[1]} · 1 post`, 'follows the finger');
+    await page.mouse.move(xOf(5), box.y + 3);
+    assert.equal(await page.locator('#social-day-value').innerText(), `${days[5]} · 0 posts`, 'a short or empty bar still answers along its full height');
+    await page.mouse.up(); await page.mouse.move(box.x + box.width / 2, box.y - 60);
+    assert.match(await page.locator('#social-day-value').innerText(), /Touch and slide/, 'lifting clears it');
+    assert.equal(await page.locator('.social-chart rect.on').count(), 0);
+    assert.equal(await page.evaluate((d) => document.querySelectorAll('.social-chart rect:not(.social-chart-hit)')[2].querySelector('title').textContent, days), `${days[2]} · 4 posts`, 'each bar carries its value for screen readers');
+    checks.push('Day bars: touch and slide shows “date · N posts” above the chart and highlights the bar; lifting clears it');
+    assert.deepEqual(await page.locator('.social-windows button').allInnerTexts(), ['24H', '7D', '30D', '90D', 'All']);
+    let asked = 1;
+    for (const key of ['1d', '90d', '30d', '7d']) {
+      await page.click(`.social-windows [data-window="${key}"]`); asked++;
+      await page.waitForFunction((n) => window.testCalls.filter(c => c.op === 'social_feed').length === n, asked);
+      assert.equal((await calls('social_feed')).pop().window, key);
+      await page.locator(`.social-windows [data-window="${key}"][aria-pressed="true"]`).waitFor();
+    }
+    checks.push('Picker 24H / 7D / 30D / 90D / All (as iOS); each asks for its window');
 
     // A failure is shown, with Try again.
     await page.evaluate(() => { window.testFeedFails = true; });

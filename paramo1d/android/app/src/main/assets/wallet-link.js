@@ -43,13 +43,16 @@
   function showOffer(o) {
     shownOffer = o.sid;
     const trades = element('input', { type: 'checkbox', id: 'wl-allow-transfers' });
+    const payments = element('input', { type: 'checkbox', id: 'wl-allow-payments' });
     const link = element('button', { class: 'primary-button', id: 'wl-link', text: 'Link', onclick: () => run(link, async () => {
-      const v = await native('wallet_link_accept', { sid: o.sid, allow_trades: trades.checked }); if (state) state.wallet_link = v; shownOffer = '';
+      const v = await native('wallet_link_accept', { sid: o.sid, allow_trades: trades.checked, allow_payments: payments.checked }); if (state) state.wallet_link = v; shownOffer = '';
       $('modal').close(); toast(`Linked with ${o.host}. Check the site shows ${o.code}.`); draw();
     }) });
     const cancel = element('button', { class: 'text-button', id: 'wl-cancel', text: 'Cancel', onclick: () => run(null, async () => { await native('wallet_link_cancel'); if (state?.wallet_link) delete state.wallet_link.offer; $('modal').close(); }) });
-    modal('Link this website?', [
+    const isApp = /^app:/.test(o.origin || '');
+    modal(isApp ? 'Link this desktop app?' : 'Link this website?', [
       element('section', { class: 'quick-panel wl-site' },
+        isApp ? element('span', { class: 'wl-app-icon', 'aria-hidden': 'true' }, icon('computer')) : '',
         element('strong', { class: 'wl-host', id: 'wl-host', text: o.host }),
         element('p', { class: 'card-note danger', id: 'wl-claimed', text: CLAIMED }),
         ...(o.warnings || []).map(w => element('p', { class: 'card-note danger wl-warning', text: w }))),
@@ -63,6 +66,8 @@
         element('p', { text: '✓ See this wallet’s verified balance after you approve' }),
         element('p', { text: '✕ Never gets your key, PIN or anything you don’t approve' }),
         (o.warnings || []).length ? '' : element('label', { class: 'confirm-row', for: 'wl-allow-transfers' }, trades, element('span', { text: 'Allow token and NFT transfer requests from this site. Each one opens this wallet’s own review and needs your fingerprint, screen lock or app code.' })),
+        // 17 Dec (§2): plain NOID payment requests, off unless ticked; each opens the wallet's own Send review.
+        element('label', { class: 'confirm-row', for: 'wl-allow-payments' }, payments, element('span', { text: 'Allow payment requests from this site. Each one opens this wallet’s Send review with the recipient and amount locked, and needs your fingerprint, screen lock or app code.' })),
         element('p', { class: 'card-note', text: 'Swaps from websites aren’t in the Android wallet yet. Locking the wallet pauses the link; it resumes after you unlock.' })),
       link, cancel], 'WALLET LINK');
     guard(link);
@@ -94,6 +99,11 @@
   /** A linked site asked for a token or NFT transfer: the wallet's own review, then the site gets the txid (or a no). */
   function showRequest(r) {
     shownRequest = r.id;
+    // 17 Dec (§2): a plain NOID payment goes through the wallet's own Send review.
+    if (r.request?.action === 'transfer_noid' && typeof siteNoidReview === 'function') {
+      siteNoidReview(r.request, { host: r.host, origin: r.origin }, txid => { native('wallet_link_request_done', { id: r.id, ...(txid ? { txid } : {}) }).catch(() => { }); });
+      return;
+    }
     if (typeof AssetSendUI === 'undefined' || !AssetSendUI.siteReview) { native('wallet_link_request_done', { id: r.id }).catch(() => { }); return; }
     AssetSendUI.siteReview(r.request, { host: r.host, origin: r.origin }, txid => {
       native('wallet_link_request_done', { id: r.id, ...(txid ? { txid } : {}) }).catch(() => { });
@@ -133,11 +143,16 @@
     pasted.addEventListener('input', () => { pasteLink.disabled = !pasted.value.trim(); pasteNote.hidden = true; });
     pasted.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); submitPaste(); } });
     const rows = (v.links || []).map(l => element('div', { class: 'settings-line wl-row' },
+      l.app ? element('span', { class: 'wl-app-icon', 'aria-hidden': 'true' }, icon('computer')) : '',
       element('span', { class: 'row-text' }, element('strong', { text: l.host }),
         element('small', { text: `${l.reconnecting ? 'Reconnecting…' : l.connected ? 'Connected' : 'Linked'} · code ${l.code}` }),
         element('label', { class: 'confirm-row wl-transfers' }, element('input', { type: 'checkbox', class: 'wl-transfers-toggle', ...(l.trades ? { checked: '' } : {}), onchange: e => run(null, async () => {
           try { state = await native('wallet_link_trades', { origin: l.origin, enabled: e.target.checked }); } catch (error) { e.target.checked = !e.target.checked; throw error; }
-          render(); openSettingsPage('walletlink'); }) }), element('span', { text: 'Transfer requests' }))),
+          render(); openSettingsPage('walletlink'); }) }), element('span', { text: 'Transfer requests' })),
+        // 17 Dec (§2): plain NOID payment requests, off until turned on for this site or app.
+        element('label', { class: 'confirm-row wl-payments' }, element('input', { type: 'checkbox', class: 'wl-payments-toggle', ...(l.payments ? { checked: '' } : {}), onchange: e => run(null, async () => {
+          try { state = await native('wallet_link_payments', { origin: l.origin, enabled: e.target.checked }); } catch (error) { e.target.checked = !e.target.checked; throw error; }
+          render(); openSettingsPage('walletlink'); }) }), element('span', { text: 'Allow payment requests from this site' }))),
       element('button', { class: 'outline-button danger', text: 'Disconnect', onclick: () => run(null, async () => { state = await native('wallet_link_disconnect', { sid: l.sid }); render(); openSettingsPage('walletlink'); }) })));
     return ['Website sessions', [settingsBack('Privacy and network', () => openSettingsPage('privacynet')),
       settingsSection('Wallet Link',

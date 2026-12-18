@@ -237,7 +237,8 @@ const AssetSendUI = (() => {
     const tick = () => { const left = Math.max(0, Math.ceil((deadline - Date.now()) / 1000)); timer.textContent = left ? `Review valid for ${left} s` : 'Review expired. Close and review again.'; if (!left) approve.disabled = true; else if ($('modal').open) setTimeout(tick, 1000); };
     modal('Check before you send', [
       siteOpts ? element('div', { class: 'review-row', id: 'asset-site' }, element('span', { text: 'Requested by' }), element('strong', { text: siteOpts.site.host })) : '',
-      siteOpts ? element('p', { class: 'card-note danger', id: 'asset-site-warning', text: 'A website asked for this transfer. Only approve if you asked for it on that site yourself, just now. A link someone sent you can show any site’s name.' }) : '',
+      siteOpts ? element('p', { class: 'card-note danger', id: 'asset-site-warning', text: /^app:/.test(siteOpts.site.origin || '') ? 'A desktop app asked for this transfer. Its name comes from the app itself and isn’t checked by a browser. Only approve if you opened this app yourself and asked for it just now.'
+        : 'A website asked for this transfer. Only approve if you asked for it on that site yourself, just now. A link someone sent you can show any site’s name.' }) : '',
       need4 ? element('label', { class: 'review-row column', for: 'asset-last4' }, element('span', { text: 'Type the last 4 characters of the address it goes to' }), last4) : '',
       siteOpts && !need4 ? element('p', { class: 'card-note', text: 'You’ll enter your key passphrase to approve.' }) : '',
       element('div', { class: 'review-row' }, element('span', { text: 'Sending' }), element('span', { text: what })),

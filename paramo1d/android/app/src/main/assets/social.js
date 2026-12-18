@@ -7,9 +7,11 @@
 // Also the optional extra tab (Settings → Look and device → Appearance → Main tabs): Social, Receipts, Explorer,
 // Contacts, Wallet Link, Send or Receive.
 const SocialUI = (() => {
-  const WINDOWS = [['7d', '7D'], ['30d', '30D'], ['6w', '6W'], ['all', 'All']];
+  // 17 Dec (owner: "24,7,30,90,all"; handoff-all-1217-social-90-day-range): the same picker as iOS. The phone asks for
+  // all when the website refuses 90d (history began 10 Dec 2026, so they're the same until it serves 90d).
+  const WINDOWS = [['1d', '24H'], ['7d', '7D'], ['30d', '30D'], ['90d', '90D'], ['all', 'All']];
   const SUPPORT = 'support@koajent.com';
-  let feed = null, loading = false, error = '', windowKey = '6w', loadedFor = '';
+  let feed = null, loading = false, error = '', windowKey = '7d', loadedFor = '';
 
   // ---- hidden accounts (this phone only) ----
   function hidden() { try { return new Set(JSON.parse(localStorage.getItem('social-hidden') || '[]')); } catch { return new Set(); } }
@@ -93,6 +95,9 @@ const SocialUI = (() => {
     for (const d of days) { const v = Number(d) || 0; row.append(element('i', { class: v ? 'on' : '', style: v ? `opacity:${(0.35 + 0.65 * v / max).toFixed(2)}` : '' })); }
     return row;
   }
+  // 17 Dec (owner: "hover is fine no need to click"; handoff-all-1217-social-day-values-and-layout): phones can't hover,
+  // so touching a bar shows its UTC date and number above the chart and highlights it; sliding along the chart follows
+  // the finger; lifting it (or scrolling away) clears it. Each bar also carries its value for screen readers.
   function chart(daily, dayList) {
     const posts = (daily?.posts || []).map(Number), n = posts.length;
     if (!n) return element('p', { class: 'card-note', text: 'No history yet.' });
@@ -100,9 +105,27 @@ const SocialUI = (() => {
     const ns = 'http://www.w3.org/2000/svg', svg = document.createElementNS(ns, 'svg');
     svg.setAttribute('viewBox', `0 0 ${W} ${H}`); svg.setAttribute('class', 'social-chart'); svg.setAttribute('role', 'img');
     svg.setAttribute('aria-label', `Posts per day, ${dayList?.[0] || ''} to ${dayList?.[n - 1] || ''}`);
-    posts.forEach((v, i) => { const h = Math.max(v ? 2 : 0, Math.round(v * (H - 4) / max)); const r = document.createElementNS(ns, 'rect');
-      r.setAttribute('x', (i * bw + 0.5).toFixed(1)); r.setAttribute('y', String(H - h)); r.setAttribute('width', Math.max(1, bw - 1).toFixed(1)); r.setAttribute('height', String(h)); svg.append(r); });
-    return element('div', { class: 'social-chart-wrap' }, svg,
+    const bars = posts.map((v, i) => { const h = Math.max(v ? 2 : 0, Math.round(v * (H - 4) / max)); const r = document.createElementNS(ns, 'rect');
+      r.setAttribute('x', (i * bw + 0.5).toFixed(1)); r.setAttribute('y', String(H - h)); r.setAttribute('width', Math.max(1, bw - 1).toFixed(1)); r.setAttribute('height', String(h));
+      // A full-height, invisible target behind each bar so a short bar is as easy to touch as a tall one.
+      const hit = document.createElementNS(ns, 'rect'); hit.setAttribute('class', 'social-chart-hit'); hit.setAttribute('x', (i * bw).toFixed(1)); hit.setAttribute('y', '0'); hit.setAttribute('width', bw.toFixed(1)); hit.setAttribute('height', String(H));
+      const title = document.createElementNS(ns, 'title'); title.textContent = `${dayList?.[i] || ''} · ${count('posts', v)}`; r.append(title);
+      svg.append(hit, r); return r; });
+    const value = element('p', { class: 'card-note social-day-value', id: 'social-day-value', 'aria-live': 'polite' });
+    const hint = () => { value.replaceChildren(document.createTextNode('Touch and slide along the bars to see each day’s number.')); value.classList.remove('on'); };
+    let shown = -1;
+    const show = (i) => {
+      if (i === shown) return; shown = i; bars.forEach((b, k) => b.classList.toggle('on', k === i));
+      if (i < 0) return hint();
+      value.replaceChildren(element('span', { class: 'social-day-date', text: dayList?.[i] || '' }), document.createTextNode(' · '), element('strong', { class: 'social-day-count', text: count('posts', posts[i]) }));
+      value.classList.add('on');
+    };
+    const at = (e) => { const box = svg.getBoundingClientRect(); if (!box.width) return -1; return Math.min(n - 1, Math.max(0, Math.floor((e.clientX - box.left) / box.width * n))); };
+    svg.addEventListener('pointerdown', (e) => { try { svg.setPointerCapture(e.pointerId); } catch { } show(at(e)); });
+    svg.addEventListener('pointermove', (e) => { if (e.buttons || e.pointerType === 'touch' || e.pointerType === 'mouse') show(at(e)); });
+    for (const end of ['pointerup', 'pointercancel', 'pointerleave']) svg.addEventListener(end, () => show(-1));
+    hint();
+    return element('div', { class: 'social-chart-wrap' }, value, svg,
       element('div', { class: 'social-chart-axis muted' }, element('span', { text: dayList?.[0] || '' }), element('span', { text: dayList?.[n - 1] || '' })));
   }
   function draw() {

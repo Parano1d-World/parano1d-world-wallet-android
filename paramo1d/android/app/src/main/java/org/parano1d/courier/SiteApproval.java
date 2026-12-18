@@ -14,6 +14,10 @@ final class SiteApproval {
         return to == null || ownAddress == null || ownAddress.isEmpty() || !to.equals(ownAddress);
     }
 
+    /** 17 Dec (§2): a payment a site asks for above the per-site limit (500 NOID) needs its own confirmation. */
+    static final java.math.BigInteger SITE_LIMIT_MICRO = java.math.BigInteger.valueOf(500_000_000L);
+    static boolean overSiteLimit(java.math.BigInteger micro) { return micro != null && micro.compareTo(SITE_LIMIT_MICRO) > 0; }
+
     static boolean last4Matches(String to, String typed) {
         if (to == null || typed == null || to.length() < 4) return false;
         return typed.trim().equalsIgnoreCase(to.substring(to.length() - 4));

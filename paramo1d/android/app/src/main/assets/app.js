@@ -576,6 +576,155 @@ function sendOutcome(p) {
   const bluetooth = carriedOverBluetooth(p.txid) ? ' · handed over by Bluetooth' : '';
   return { tag: 'pending', bluetooth: !!bluetooth, text: (p.submitted ? 'Sent · confirming' : state?.connection?.online ? 'Approved · sending, tries again automatically' : 'Saved on this phone · sends when you’re online') + bluetooth + window };
 }
+// ---- 17 Dec (owner: every kind of transaction gets good visuals; handoff-all-1217-history-nft-sales-and-token-buys,
+// as iOS 113): explorer-reported rows, token buys, NFT sales, and "time · who" on every row line. Display only. ----
+const MARKET_ADDRESS = 'o1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqzd5kxq';
+const FUND_ADDRESS = 'o1r3djxaz54k47kr54x76cwqkhl6xqucescv943m5m8uvc5w6x7euqct3h07';
+/** Every verified listing this wallet sells (root, collection, serial, ask, picture hash), kept on this phone so a later
+ *  sale can show its NFT. A sale is tied to one only when the explorer places the listing's output in the sale. */
+const OwnListings = (() => {
+  const key = (owner) => `nft-own-listings-v1:${owner}`;
+  function list(owner) { try { const v = JSON.parse(localStorage.getItem(key(owner)) || '[]'); return Array.isArray(v) ? v : []; } catch { return []; } }
+  function remember(d) {
+    const me = state?.profile?.address || '';
+    if (!me || !d?.installed) return;
+    const collections = new Map((d.holdings?.collections || []).map(c => [c.collection_id, c.metadata_hash || '']));
+    const saved = list(me), roots = new Set(saved.map(l => l.root)); let changed = false;
+    for (const l of d.listings?.items || []) {
+      if (l?.seller !== me || !/^[0-9a-f]{64}$/.test(l.root || '') || roots.has(l.root)) continue;
+      saved.push({ root: l.root, collection_id: String(l.collection_id || ''), serial: String(l.serial || ''), metadata_hash: String(l.metadata_hash || ''),
+        ask_micronoid: String(l.ask_micronoid || ''), collection_hash: collections.get(l.collection_id) || '' });
+      roots.add(l.root); changed = true;
+    }
+    if (changed) try { localStorage.setItem(key(me), JSON.stringify(saved.slice(-300))); } catch { }
+  }
+  return { list, remember };
+})();
+/** The explorer's rows for this wallet with each one's insight (MainActivity history_insights), saved per wallet so
+ *  History opens with them; asked again at most every 30 s while History is open. Never in Parano1d mode or with
+ *  address lookups off. */
+const ExplorerHistory = (() => {
+  let cache = { wallet: '', rows: [] }, loading = false, lastAsk = 0;
+  const key = (w) => `explorer-history-v1:${w}`;
+  const allowed = () => !state?.paranoid_mode && state?.privacy?.effective?.server_lookups !== false;
+  function rows() {
+    const me = state?.profile?.address || '';
+    if (!allowed() || !me) return [];
+    if (cache.wallet !== me) {
+      cache = { wallet: me, rows: [] };
+      try { const v = JSON.parse(localStorage.getItem(key(me)) || 'null'); if (Array.isArray(v?.rows)) cache.rows = v.rows; } catch { }
+    }
+    return cache.rows;
+  }
+  const insightFor = (txid) => rows().find(r => r?.txid === txid)?.insight || null;
+  async function refresh(then) {
+    const me = state?.profile?.address || '';
+    if (!me || !allowed() || loading || Date.now() - lastAsk < 30000) return;
+    loading = true; lastAsk = Date.now();
+    try {
+      const r = await native('history_insights', { listings: OwnListings.list(me) });
+      if (r?.address === me && Array.isArray(r.rows)) {
+        cache = { wallet: me, rows: r.rows };
+        try { localStorage.setItem(key(me), JSON.stringify({ rows: r.rows.slice(0, 100) })); } catch { }
+        then?.();
+      }
+    } catch { } finally { loading = false; }
+  }
+  return { rows, insightFor, refresh };
+})();
+/** A name for an address, as the From/To badges: this wallet, a contact, a saved address, the staking fund; otherwise
+ *  a short address (first 9 characters … last 6). */
+function whoName(address) {
+  const me = state?.profile?.address || '';
+  if (!address) return '';
+  if (address === me) return state?.wallet_name || 'Main wallet'; // as the wallet header names it
+  const contact = (state?.contacts || []).find(c => c?.address === address)?.name;
+  if (contact) return contact;
+  const saved = AddressBook.nameFor?.(address);
+  if (saved) return saved;
+  if (address === FUND_ADDRESS) return 'O1 Network Fund';
+  return shortAddr(address);
+}
+/** Who a row was with (never the transaction ID): the row's own counterparty, then a received payment's sender, then
+ *  this wallet. */
+function historyWho(e) {
+  const me = state?.profile?.address || '';
+  if (e.kind === 'send') return e.p.to || me;
+  if (e.kind === 'stake') return me;
+  const txid = e.kind === 'receipt' ? e.r.txid : e.x.txid, ins = ExplorerHistory.insightFor(txid);
+  if (e.kind === 'receipt' && historyGroup(e) === 'sent') {
+    const to = e.r.to || (state.prepared_payments || []).find(p => p.txid === e.r.txid)?.to;
+    if (to) return to;
+  }
+  if (ins && ins.kind !== 'token_buy' && ins.from && historyGroup(e) !== 'sent') return ins.from;
+  return me;
+}
+function withClass(node, name) { node.classList.add(name); return node; }
+function microBig(v) { try { return /^[0-9]{1,20}$/.test(String(v)) ? BigInt(v) : null; } catch { return null; } }
+/** An explorer row's NOID change for this wallet (received − spent), or for a token buy −(paid + fee). */
+function explorerNet(x) {
+  const ins = x.insight;
+  if (ins?.kind === 'token_buy') { const n = microBig(ins.net_micro); return n == null ? null : -n; }
+  const r = microBig(x.received_micro), s = microBig(x.spent_micro);
+  return r == null || s == null ? null : r - s;
+}
+function signedNoid(n) { if (hideBalances) return '••••'; const v = micro((n < 0n ? -n : n).toString()); return n < 0n ? `−${v} NOID` : `+${v} NOID`; }
+/** The sold NFT's name and picture (hash-checked, artwork setting respected), when the sale is tied to a listing. */
+function soldNft(ins) {
+  if (!ins?.collection_id) return null;
+  const media = mediaFor(ins.metadata_hash), coll = ins.collection_hash ? mediaFor(ins.collection_hash) : null;
+  const name = coll?.name || media?.name || 'NFT';
+  return { name, serial: ins.serial, thumbnail: media?.thumbnail || '', title: ins.serial ? `${name} #${ins.serial}` : name };
+}
+function insightIcon(ins) {
+  if (ins?.kind === 'token_buy') { const coin = element('span', { class: 'history-icon', 'aria-hidden': 'true' }, element('b', { text: 'N' })); coin.classList.add('coin'); return coin; }
+  const nft = soldNft(ins);
+  return withClass(element('span', { class: 'history-icon', 'aria-hidden': 'true' }, nft?.thumbnail ? element('img', { src: nft.thumbnail, alt: '' }) : icon('photo'),
+    element('i', { class: 'history-badge' }, icon('tag'))), 'nft-sold');
+}
+function insightTitle(ins) {
+  if (ins?.kind === 'token_buy') return 'Bought tokens';
+  const nft = soldNft(ins);
+  return nft ? `Sold ${nft.title}` : 'NFT sold';
+}
+/** The card for a token buy or an NFT sale (explorer-reported, or checked on this phone when a receipt exists). */
+function showInsight(txid, height, ins, checked) {
+  const note = element('p', { class: 'card-note', id: 'insight-source', text: checked ? 'Checked on this phone.' : 'Explorer-reported activity · verify a receipt before relying on settlement.' });
+  const details = element('details', { class: 'advanced-settings', id: 'insight-details' }, element('summary', { text: 'Details' }),
+    element('div', { class: 'review-row' }, element('span', { text: 'Block' }), element('span', { text: Number(height || 0).toLocaleString('en-US') })),
+    element('div', { class: 'detail', text: txid }), explorerButton(txid));
+  const row = (label, value, id) => element('div', { class: 'review-row', ...(id ? { id } : {}) }, element('span', { text: label }), element('strong', { text: hideBalances ? '••••' : value }));
+  if (ins.kind === 'token_buy') {
+    modal('Bought tokens', [
+      element('div', { class: 'tx-tile', id: 'tx-tile' }, withClass(element('span', { class: 'tx-coin', 'aria-hidden': 'true' }, element('b', { text: 'N' }), element('i', {}, icon('outgoing'))), 'out'),
+        element('span', {}, element('small', { text: 'You paid' }), element('strong', { text: hideBalances ? '••••' : `${micro(ins.net_micro)} NOID` }))),
+      row('Paid to the market', `${micro(ins.paid_micro)} NOID`, 'insight-paid'), row('Network fee', `${micro(ins.fee_micro)} NOID`, 'insight-fee'),
+      row('Change back to you', `${micro(ins.change_micro)} NOID`, 'insight-change'),
+      element('p', { class: 'card-note', id: 'insight-not-deposit', text: 'Not a deposit. Your own coin paid the market for the tokens, and the rest came back to you as change.' }),
+      note, details], 'HISTORY');
+    return;
+  }
+  const nft = soldNft(ins);
+  modal('NFT sold', [
+    element('div', { class: 'tx-tile nft-sale-tile', id: 'tx-tile' },
+      nft?.thumbnail ? element('span', { class: 'nft-sale-art', 'aria-hidden': 'true' }, element('img', { src: nft.thumbnail, alt: '' })) : withClass(element('span', { class: 'tx-coin', 'aria-hidden': 'true' }, icon('tag')), 'in'),
+      element('span', {}, element('small', { text: nft ? `You sold ${nft.title} for` : 'You sold an NFT for' }), element('strong', { text: hideBalances ? '••••' : `${micro(ins.price_micro)} NOID` }))),
+    row('Sale price received', `${micro(ins.price_micro)} NOID`, 'insight-price'),
+    element('div', { class: 'review-row', id: 'insight-buyer' }, element('span', { text: 'NFT went to' }), element('strong', { text: 'The buyer' })),
+    ins.buyer ? element('div', { class: 'review-row' }, element('span', { text: 'Buyer' }), element('span', { class: 'mono', text: whoName(ins.buyer) })) : '',
+    nft ? '' : element('p', { class: 'card-note', text: 'Which NFT shows once this phone has seen the listing and the explorer places it in the sale.' }),
+    note, details], 'HISTORY');
+}
+/** A plain explorer-reported row's card: received or sent, from or to, and where it came from. */
+function showExplorerRow(x) {
+  const net = explorerNet(x), sent = net != null && net < 0n, who = historyWho({ kind: 'explorer', x });
+  modal(sent ? 'Sent' : 'Received', [txTile(sent ? 'sent' : 'received', net == null ? '' : micro((sent ? -net : net).toString())),
+    element('div', { class: 'review-row', id: 'explorer-who' }, element('span', { text: 'From' }), element('strong', { class: 'mono', text: whoName(who) })),
+    element('p', { class: 'card-note', id: 'insight-source', text: 'Explorer-reported activity · verify a receipt before relying on settlement.' }),
+    element('details', { class: 'advanced-settings' }, element('summary', { text: 'Details' }),
+      element('div', { class: 'review-row' }, element('span', { text: 'Block' }), element('span', { text: Number(x.height || 0).toLocaleString('en-US') })),
+      element('div', { class: 'detail', text: x.txid }), explorerButton(x.txid))], 'HISTORY');
+}
 /** iOS 229 history order: one sort key per row (indexed rows by block, this phone's own rows by when they were signed,
  *  as an estimated block at 30 s per block); a pending transfer stays pinned at the top until it confirms or fails. */
 function historyEntries() {
@@ -593,6 +742,12 @@ function historyEntries() {
     if (!k?.txid) continue;
     const estimate = Number(k.locked_height) || (tip ? tip - Math.max(0, Math.floor((now - Number(k.at_ms || now)) / 30000)) : 0);
     rows.push({ kind: 'stake', k, key: estimate, pinned: false });
+  } catch { }
+  // 17 Dec: explorer-reported rows this phone hasn't already got (its own sends, stakes and checked receipts come first).
+  const known = new Set(rows.map(e => e.kind === 'receipt' ? e.r.txid : e.kind === 'send' ? e.p.txid : e.k.txid));
+  for (const x of ExplorerHistory.rows()) try {
+    if (!/^[0-9a-f]{64}$/.test(x?.txid || '') || known.has(x.txid) || explorerNet(x) == null) continue;
+    known.add(x.txid); rows.push({ kind: 'explorer', x, key: Number(x.height) || 0, pinned: false });
   } catch { }
   return rows.sort((a, b) => (b.pinned - a.pinned) || (b.key - a.key));
 }
@@ -801,6 +956,7 @@ function showHistory() {
   historyView.open = true; historyView.shown = 5; historyView.wallet = state?.profile?.address || ''; historyView.filter = 'all';
   modal('History', [element('div', { id: 'history-filters', class: 'history-filters', role: 'group', 'aria-label': 'Show' }), element('div', { id: 'history-list', class: 'receipts' })], 'WALLET');
   $('history-list').classList.add('compact-history');
+  ExplorerHistory.refresh(() => { if (historyView.open) renderHistory(); });
   $('modal').addEventListener('close', () => { historyView.open = false; }, { once: true });
   renderHistory();
 }
@@ -810,14 +966,17 @@ const HISTORY_FILTERS = [['all', 'All'], ['sent', 'Sent'], ['received', 'Receive
 function historyGroup(e) {
   if (e.kind === 'stake') return 'stakes';
   if (e.kind === 'send') return 'sent';
+  if (e.kind === 'explorer') { if (e.x.insight?.kind === 'token_buy') return 'swaps'; const n = explorerNet(e.x); return n != null && n < 0n ? 'sent' : 'received'; }
+  if (ExplorerHistory.insightFor(e.r.txid)?.kind === 'token_buy') return 'swaps';
   const mine = (state?.prepared_payments || []).some(p => p.txid === e.r.txid);
   return mine || e.r.direction === 'sent' ? 'sent' : 'received';
 }
 function historyTime(e) {
   if (e.kind === 'stake') return Number(e.k.at_ms) || 0;
   if (e.kind === 'send') return Number(e.p.created_ms) || 0;
-  const known = BlockTimes.ms(e.r.height); if (known) return known;
-  const tip = Number(state?.chain?.height || 0), h = Number(e.r.height || 0);
+  const height = e.kind === 'explorer' ? e.x.height : e.r.height;
+  const known = BlockTimes.ms(height); if (known) return known;
+  const tip = Number(state?.chain?.height || 0), h = Number(height || 0);
   return tip && h ? Date.now() - Math.max(0, tip - h) * 30000 : 0;
 }
 function historyDay(ms) {
@@ -832,7 +991,7 @@ function historyDay(ms) {
 function historyClock(ms) { return ms ? new Date(ms).toLocaleTimeString((window.P1WI18N?.lang || 'en'), { hour: 'numeric', minute: '2-digit' }) : ''; }
 function compactRow(e) {
   const group = historyGroup(e), ms = historyTime(e);
-  let iconName = group === 'received' ? 'receive' : 'outgoing', title, amount = '', amountClass = '', pill = null, open, txid = '', bar = null;
+  let iconName = group === 'received' ? 'receive' : 'outgoing', title, amount = '', amountClass = '', pill = null, open, txid = '', bar = null, art = null;
   if (e.kind === 'stake') {
     const name = tokenName(e.k.asset_id), p = stakeProgress(e.k);
     iconName = 'lock'; title = hideBalances ? `Staked ${name}` : `Staked ${micro(e.k.units)} ${name}`; bar = stakeBar(p.share); open = () => showStake(e.k); txid = e.k.txid;
@@ -842,6 +1001,11 @@ function compactRow(e) {
     amount = hideBalances ? '••••' : `−${e.p.amount} NOID`; open = () => e.p.txid && showPaymentStatus(e.p, o);
     if (o.tag === 'pending') pill = element('span', { class: 'history-tag pending', text: 'Pending' });
     if (o.tag === 'failed') pill = element('span', { class: 'history-tag failed', text: 'Failed' });
+  } else if (e.kind === 'explorer') {
+    const x = e.x, ins = x.insight, net = explorerNet(x); txid = x.txid;
+    if (ins?.kind === 'token_buy' || ins?.kind === 'nft_sale') { title = insightTitle(ins); art = insightIcon(ins); open = () => showInsight(x.txid, x.height, ins, false); }
+    else { title = net < 0n ? 'Sent' : (x.txid && (state?.staking_rewards || []).includes(x.txid)) || ins?.from === FUND_ADDRESS ? 'Staking reward' : 'Received'; open = () => showExplorerRow(x); }
+    amount = signedNoid(net); amountClass = net > 0n ? ' amount-in' : '';
   } else {
     const r = e.r; txid = r.txid;
     const amt = r.amount || (state.prepared_payments || []).find(p => p.txid === r.txid)?.amount;
@@ -849,10 +1013,18 @@ function compactRow(e) {
     title = group === 'received' ? ((state?.staking_rewards || []).includes(r.txid) ? 'Staking reward' : 'Received') : 'Sent';
     if (amt) { amount = hideBalances ? '••••' : group === 'received' ? `+${amt} NOID` : `−${amt} NOID`; amountClass = group === 'received' ? ' amount-in' : ''; }
     open = () => showReceipt(r);
+    // 17 Dec: a checked receipt that was a token buy or an NFT sale reads as one.
+    const ins = ExplorerHistory.insightFor(r.txid);
+    if (ins?.kind === 'token_buy' || ins?.kind === 'nft_sale') {
+      title = insightTitle(ins); art = insightIcon(ins); open = () => showInsight(r.txid, r.height, ins, true);
+      if (ins.kind === 'token_buy') { amount = hideBalances ? '••••' : `−${micro(ins.net_micro)} NOID`; amountClass = ''; }
+    }
   }
+  // 17 Dec (owner): the row line is "time · who": a name when known, otherwise a short address; never the transaction ID.
+  const who = whoName(historyWho(e));
   return element('button', { class: `receipt-row compact-row ${e.kind === 'send' ? 'send-row' : e.kind === 'stake' ? 'stake-row' : ''}${pill ? ` tag-${e.o.tag}` : ''}`, 'data-txid': txid, 'data-kind': group, onclick: open },
-    element('span', { class: `history-icon${e.kind === 'stake' ? ' locked' : ''}`, 'aria-hidden': 'true' }, icon(iconName)),
-    element('span', { class: 'compact-main' }, element('strong', { text: title }), element('small', { text: historyClock(ms) }), bar || ''),
+    art || element('span', { class: `history-icon${e.kind === 'stake' ? ' locked' : ''}`, 'aria-hidden': 'true' }, icon(iconName)),
+    element('span', { class: 'compact-main' }, element('strong', { text: title }), element('small', { class: 'history-line', text: [historyClock(ms), who].filter(Boolean).join(' · ') }), bar || ''),
     element('span', { class: 'compact-side' }, amount ? element('span', { class: `compact-amount${amountClass}`, text: amount }) : '', pill || ''));
 }
 function renderHistory() {
@@ -865,7 +1037,7 @@ function renderHistory() {
   const all = historyEntries().filter(e => historyView.filter === 'all' || historyGroup(e) === historyView.filter)
     .map(e => [e, historyTime(e)]).sort((a, b) => (b[0].pinned - a[0].pinned) || (b[1] - a[1]) || (b[0].key - a[0].key)).map(([e]) => e);
   const shown = all.slice(0, historyView.shown);
-  BlockTimes.fill(shown.filter(e => e.kind === 'receipt').map(e => e.r.height), () => { if (historyView.open) renderHistory(); });
+  BlockTimes.fill(shown.filter(e => e.kind === 'receipt' || e.kind === 'explorer').map(e => e.kind === 'explorer' ? e.x.height : e.r.height), () => { if (historyView.open) renderHistory(); });
   // Day groups; a pending transfer stays pinned at the top under "Pending". iOS 237: an unreadable row is skipped.
   const out = []; let last = null;
   for (const e of shown) {
@@ -1578,7 +1750,7 @@ function micro(units) { try { return formatMicronoid(BigInt(units)); } catch { r
 async function loadAssets() {
   if (assetState.loading || !state?.profile) return;
   assetState.loading = true; renderAssets();
-  try { assetState.data = await native('assets'); assetState.error = ''; assetState.updating = false; }
+  try { assetState.data = await native('assets'); assetState.error = ''; assetState.updating = false; try { OwnListings.remember(assetState.data); } catch { } }
   catch (error) {
     // iOS 43 #39: normal catch-up (the State is behind or a check is running) is shown grey with the last saved list,
     // not as an error.
@@ -1633,7 +1805,7 @@ function pumpMedia() {
   }
 }
 let assetRenderTimer = 0;
-function scheduleAssetRender() { clearTimeout(assetRenderTimer); assetRenderTimer = setTimeout(renderAssets, 120); }
+function scheduleAssetRender() { clearTimeout(assetRenderTimer); assetRenderTimer = setTimeout(() => { renderAssets(); if (historyView.open) renderHistory(); }, 120); } // 17 Dec: History shows sold NFTs' art too
 function assetView() {
   const d = assetState.data;
   if (!d?.installed) return null;
@@ -2520,6 +2692,52 @@ async function reviewPayment(address, amount, invoiceId, button, useCached = !!s
   }, 'Preparing…');
 }
 
+/** 17 Dec (handoff-all-1217-walletlink-native-apps-and-noid-send §2): a linked site or desktop app asks for a plain NOID
+ *  payment (transfer_noid). The wallet's own Send review: who is asking, the full recipient with its name and the
+ *  look-alike warning, amount, fee and total; then the recipient's last 4 characters (or the key passphrase), the
+ *  per-site limit's own confirmation above 500 NOID, and the fingerprint, screen lock or app code. The phone checks all
+ *  of it again before signing, and the site only gets a transaction this phone signed for exactly what it asked. */
+const SITE_LIMIT_MICRO = 500000000n;
+async function siteNoidReview(request, site, done) {
+  let finished = false;
+  const finish = txid => { if (finished) return; finished = true; done(txid || null); };
+  try {
+    if (state?.watch_only) throw new Error('This wallet can’t sign. Import a signing wallet first.');
+    if (!state?.backup_saved) throw new Error('Save a backup first, then ask the site again.');
+    const to = String(request.recipient || ''), want = BigInt(request.amount_micronoid);
+    if (to === state.profile?.address) throw new Error('That is this wallet’s own address.');
+    toast('Preparing the payment…');
+    const review = await native('payment_preview', { address: to, amount: formatMicronoid(want), allow_max: false, use_cached: !!state?.chain?.height || !state?.connection?.online });
+    if (review.to !== to || review.send_max || review.adjusted_to_max || microNoid(review.amount) !== want) throw new Error('The prepared payment differs from the request. Nothing was signed.');
+    const need4 = !state?.key_passphrase, over = want > SITE_LIMIT_MICRO, app = /^app:/.test(site.origin || '');
+    const last4 = element('input', { type: 'text', id: 'noid-site-last4', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', 'aria-label': 'Last 4 characters of the address' });
+    const limit = element('input', { type: 'checkbox', id: 'noid-site-limit' });
+    const name = whoName(to), twin = typeof lookalikeAddress === 'function' ? lookalikeAddress(to) : null;
+    const send = async () => {
+      if (need4 && last4.value.trim().toLowerCase() !== to.slice(-4).toLowerCase()) throw new Error('Type the last 4 characters of the address it goes to.');
+      if (over && !limit.checked) throw new Error('This is above the site’s limit of 500 NOID. Confirm the amount first.');
+      const sent = await native('payment_send', { review_id: review.review_id, typed_last4: last4.value.trim(), over_limit_confirmed: over && limit.checked });
+      finish(sent.txid);
+      return sent;
+    };
+    Payments.showSheet(review, {
+      title: 'Check this payment request',
+      extra: [
+        element('div', { class: 'review-row', id: 'noid-site' }, element('span', { text: 'Requested by' }), element('strong', { text: site.host })),
+        element('p', { class: 'card-note danger', id: 'noid-site-warning', text: app ? 'A desktop app asked for this payment. Its name comes from the app itself and isn’t checked by a browser. Only approve if you opened this app yourself and asked for it just now.'
+          : 'A website asked for this payment. Only approve if you asked for it on that site yourself, just now. A link someone sent you can show any site’s name.' }),
+        name && name !== shortAddr(to) ? element('div', { class: 'review-row', id: 'noid-site-name' }, element('span', { text: 'Recipient' }), element('strong', { text: name })) : '',
+        element('div', { class: 'review-row column', id: 'noid-site-to' }, element('span', { text: 'Full address' }), element('span', { class: 'addr' }, highlightedAddress(to))),
+        twin ? element('p', { class: 'card-note danger', id: 'noid-site-lookalike', text: `This address looks like ${whoName(twin)} but is different. Check every character.` }) : '',
+        need4 ? element('label', { class: 'review-row column', for: 'noid-site-last4' }, element('span', { text: 'Type the last 4 characters of the address it goes to' }), last4)
+          : element('p', { class: 'card-note', text: 'You’ll enter your key passphrase to approve.' }),
+        over ? element('label', { class: 'confirm-row', for: 'noid-site-limit', id: 'noid-site-limit-row' }, limit, element('span', { text: `This is more than this site’s limit of 500 NOID. I want to send ${review.amount} NOID.` })) : ''],
+      send,
+      done: () => [element('p', { text: `${site.host} has the transaction id.` })],
+    });
+    $('modal').addEventListener('close', () => finish(null), { once: true });
+  } catch (error) { toast(explainError(error.message)); finish(null); }
+}
 /** iOS 227 Combine coins: a Max payment to this wallet's own address. It merges up to 504 coins (largest first) into
  *  one, minus the network fee, so later payments need fewer pieces. The usual review and approval; nothing else moves. */
 /** 16 Dec (iOS 107/108, owner: "a live map" instead of combining blindly): the network's coin space from the verified
