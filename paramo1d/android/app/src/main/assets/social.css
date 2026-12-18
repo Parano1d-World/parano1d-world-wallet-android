@@ -139,3 +139,12 @@
 .combine-sections small,.combine-space small{display:block;margin-top:4px}
 .combine-caps{text-transform:uppercase}
 .wl-app-icon{width:32px;height:32px;border-radius:8px;border:1px solid var(--line);display:inline-flex;align-items:center;justify-content:center;flex:none;margin-right:10px}
+/* 17 Dec (iOS 115): Explain, small deposits and look-alike senders. */
+.explain-line{display:flex;gap:10px;align-items:flex-start;background:#e6f7ef;color:#174b35;border-radius:12px;padding:10px 12px;margin:10px 0;font-size:14px;line-height:1.4}
+.explain-icon .icon{width:18px;height:18px;flex:0 0 18px;margin-top:1px}
+:root[data-theme="dark"] .explain-line{background:#173a2c;color:#cdeedd}
+.explain-list{margin:8px 0 12px;padding-left:22px;line-height:1.5}
+.explain-list li{margin:4px 0;overflow-wrap:anywhere}
+.history-lookalike{color:#e8790c;font-weight:600}
+.dust-row .history-icon.dust{opacity:.75}
+.dust-hint{display:block;font-size:11px;opacity:.7}

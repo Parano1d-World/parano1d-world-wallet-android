@@ -32,4 +32,21 @@ public class ExplorerMapTest {
         assertNull(ExplorerMap.fromOwnExplorer(new JSONObject().put("ok", false).put("address", A).put("history", new JSONArray()), A));
         assertNull(ExplorerMap.fromOwnExplorer(new JSONObject().put("ok", true).put("address", A), A));
     }
+    /** 17 Dec (kit 0108): kind, with, paidMicro and a well-formed nftSale are kept; anything malformed is dropped. */
+    @Test public void keepsKit0108Hints() throws Exception {
+        String seller = HistoryInsights.MARKET, hex = "cd".repeat(32);
+        JSONObject sale = new JSONObject().put("listingRoot", hex).put("collectionId", hex).put("metadataHash", hex).put("serial", 12).put("askMicro", "33100000").put("seller", seller);
+        JSONObject body = new JSONObject().put("ok", true).put("address", A).put("history", new JSONArray()
+            .put(new JSONObject().put("txid", TX).put("height", 5).put("receivedMicro", "33100000").put("spentMicro", "100000")
+                .put("kind", "nft_sale").put("with", seller).put("paidMicro", "33100000").put("nftSale", sale))
+            .put(new JSONObject().put("txid", "ef".repeat(32)).put("height", 6).put("receivedMicro", "1").put("spentMicro", "0")
+                .put("kind", "Bad Kind!").put("with", "nope").put("nftSale", new JSONObject().put("listingRoot", "x"))));
+        JSONArray rows = ExplorerMap.fromOwnExplorer(body, A).getJSONObject("activity").getJSONArray("transactions");
+        JSONObject r = rows.getJSONObject(0), bad = rows.getJSONObject(1);
+        assertEquals("nft_sale", r.getString("kind"));
+        assertEquals("33100000", r.getString("paid_micro"));
+        assertEquals(seller, r.getString("with"));
+        assertEquals("12", r.getJSONObject("nft_sale").getString("serial"));
+        org.junit.Assert.assertFalse(bad.has("kind") || bad.has("with") || bad.has("nft_sale"));
+    }
 }

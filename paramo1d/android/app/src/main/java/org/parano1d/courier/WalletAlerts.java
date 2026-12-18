@@ -305,6 +305,45 @@ final class WalletAlerts {
             }
         } catch (Exception ignored) { }
     }
+    /**
+     * 17 Dec (iOS 115): "Your NFT sold" after a history refresh, for sales the phone's own checks confirmed
+     * (HistoryInsights.classify). It follows the NFTs-sent switch. The first run only remembers the sales already there;
+     * a sale more than 3 days (8,640 blocks) older than the verified tip never alerts. At most 3 at a time.
+     */
+    static void nftSold(Context context, String owner, JSONArray rows, long tip, boolean appVisible) {
+        try {
+            String key = "nft-sales-" + owner, saved = prefs(context).getString(key, null);
+            java.util.Set<String> seen = new java.util.TreeSet<>();
+            if (saved != null) { JSONArray a = new JSONArray(saved); for (int i = 0; i < a.length(); i++) seen.add(a.getString(i)); }
+            java.util.List<JSONObject> fresh = soldToAlert(saved == null ? null : seen, rows, tip);
+            for (int i = 0; i < rows.length(); i++) { JSONObject r = rows.optJSONObject(i), ins = r == null ? null : r.optJSONObject("insight"); if (ins != null && "nft_sale".equals(ins.optString("kind"))) seen.add(r.optString("txid")); }
+            java.util.List<String> trimmed = new java.util.ArrayList<>(seen); while (trimmed.size() > 300) trimmed.remove(0);
+            prefs(context).edit().putString(key, new JSONArray(trimmed).toString()).apply();
+            if (!on(context, NFT_CHANGES)) return;
+            boolean hide = WatchPolicy.hideBalances(context); int shown = 0;
+            for (JSONObject r : fresh) {
+                if (shown++ >= 3) break;
+                JSONObject ins = r.getJSONObject("insight");
+                String what = ins.has("serial") ? "#" + ins.getString("serial") : "Your NFT";
+                post(context, "nft-sold-" + r.getString("txid"), "Your NFT sold",
+                    hide ? what + " sold." : what + " sold for " + noid(new BigInteger(ins.getString("price_micro"))) + " NOID.", appVisible);
+            }
+        } catch (Exception ignored) { }
+    }
+    /** The sales to alert: none on the first run (seen == null); otherwise new ones no more than 3 days behind the tip. */
+    static java.util.List<JSONObject> soldToAlert(java.util.Set<String> seen, JSONArray rows, long tip) {
+        java.util.List<JSONObject> out = new java.util.ArrayList<>();
+        if (seen == null || rows == null) return out;
+        for (int i = 0; i < rows.length(); i++) {
+            JSONObject r = rows.optJSONObject(i), ins = r == null ? null : r.optJSONObject("insight");
+            if (ins == null || !"nft_sale".equals(ins.optString("kind")) || seen.contains(r.optString("txid"))) continue;
+            long h = r.optLong("height");
+            if (tip <= 0 || h <= 0 || tip - h > 3 * 2880) continue;
+            if (!ins.optString("price_micro").matches("[0-9]{1,18}")) continue;
+            out.add(r);
+        }
+        return out;
+    }
     /** The last saved staking details for this wallet, or null. */
     static JSONObject savedStakingInfo(Context context, String owner) {
         try { String s = prefs(context).getString("staking-info-" + owner, null); return s == null ? null : new JSONObject(s); } catch (Exception e) { return null; }

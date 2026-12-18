@@ -32,13 +32,23 @@ final class HistoryInsights {
 
     /** The insight for one row: {kind:"token_buy"|"nft_sale"|"plain", from?, …}. Null for an answer that doesn't fit. */
     static JSONObject classify(JSONObject body, String me, String txid, long receivedMicro, long spentMicro) throws Exception {
+        return classify(body, me, txid, receivedMicro, spentMicro, false);
+    }
+    /**
+     * 17 Dec (website kit 0108 counts this wallet's own coin as spent): a row is still a candidate when nothing was
+     * spent, when the explorer marked its kind, or when at most 0.1 NOID was spent (a sale's own listing record).
+     */
+    static boolean candidate(long receivedMicro, long spentMicro, boolean marked) {
+        return receivedMicro > 0 && (spentMicro == 0 || marked || spentMicro <= LISTING_RECORD_MICRO);
+    }
+    static JSONObject classify(JSONObject body, String me, String txid, long receivedMicro, long spentMicro, boolean marked) throws Exception {
         if (body == null || !body.optBoolean("ok") || !validAddress(me)) return null;
         JSONObject tx = body.optJSONObject("tx");
         if (tx == null || !txid.equals(tx.optString("txid")) || !txid.matches("[0-9a-f]{64}")) return null;
         JSONObject out = new JSONObject().put("kind", "plain");
         String from = sender(body, me);
         if (from != null) out.put("from", from);
-        if (receivedMicro <= 0 || spentMicro != 0) return out;
+        if (!candidate(receivedMicro, spentMicro, marked)) return out;
         long[][] inputs = amounts(body.optJSONArray("inputs"));
         JSONArray outputList = body.optJSONArray("outputs");
         long[][] outputs = amounts(outputList);
@@ -57,7 +67,7 @@ final class HistoryInsights {
             long marketIn = inputs[0][0], coin = inputs[1][0], change = outputs[mine][0];
             if (others == 1 && change == receivedMicro && outputs[market][0] > marketIn) {
                 long paid = outputs[market][0] - marketIn;
-                if (coin == Math.addExact(Math.addExact(change, paid), fee))
+                if (coin == Math.addExact(Math.addExact(change, paid), fee) && (spentMicro == 0 || spentMicro == coin))
                     return out.put("kind", "token_buy").put("paid_micro", Long.toString(paid)).put("fee_micro", Long.toString(fee))
                         .put("change_micro", Long.toString(change)).put("coin_micro", Long.toString(coin))
                         .put("net_micro", Long.toString(paid + fee));
@@ -69,8 +79,10 @@ final class HistoryInsights {
             && outputs[mine][0] == receivedMicro) {
             int listing = -1, count = 0;
             for (int i = 0; i < inputs.length; i++) if (inputs[i][0] == LISTING_RECORD_MICRO) { listing = i; count++; }
-            if (count == 1) {
-                out.put("kind", "nft_sale").put("price_micro", Long.toString(receivedMicro)).put("buyer", inputOwner);
+            if (count == 1 && (spentMicro == 0 || spentMicro == LISTING_RECORD_MICRO)) {
+                out.put("kind", "nft_sale").put("price_micro", Long.toString(receivedMicro)).put("buyer", inputOwner)
+                    // The 0.1 NOID listing record was this wallet's own coin, so the balance moved by the price less that record.
+                    .put("change_micro", Long.toString(Math.max(0, receivedMicro - LISTING_RECORD_MICRO)));
                 if (inputs[listing][1] >= 0) out.put("listing_slot", inputs[listing][1]);
                 Object height = tx.opt("height");
                 if (height instanceof Number) out.put("height", ((Number) height).longValue());

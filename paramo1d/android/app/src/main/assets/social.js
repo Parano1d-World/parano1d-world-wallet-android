@@ -242,7 +242,14 @@ const ExtraTab = (() => {
       if (!/^[0-9a-f]{64}$/.test(txid)) throw new Error('Paste a 64-character transaction id.');
       await native('explorer_tx', { txid });
     }) });
-    modal('Explorer', [element('label', { class: 'review-row column', for: 'explorer-txid' }, element('span', { text: 'Transaction' }), field), go,
+    // 17 Dec (iOS 115): "Explain this transaction" for any pasted id (display only).
+    const explain = element('button', { class: 'outline-button', id: 'explorer-explain', text: 'Explain this transaction', onclick: () => run(explain, async () => {
+      const txid = field.value.trim().toLowerCase();
+      if (!/^[0-9a-f]{64}$/.test(txid)) throw new Error('Paste a 64-character transaction id.');
+      await window.showExplain(txid, lookUp);
+    }) });
+    const explainAllowed = !state?.paranoid_mode && state?.privacy?.effective?.server_lookups !== false && typeof window.showExplain === 'function';
+    modal('Explorer', [element('label', { class: 'review-row column', for: 'explorer-txid' }, element('span', { text: 'Transaction' }), field), go, explainAllowed ? explain : '',
       element('p', { class: 'card-note', text: 'Opens the transaction in the Parano1d World explorer. The explorer sees which transaction you looked up.' })], 'EXPLORER');
   }
   /** Settings → Appearance → Main tabs: one row that opens the choices. */

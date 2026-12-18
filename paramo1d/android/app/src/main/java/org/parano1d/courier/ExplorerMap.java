@@ -26,6 +26,21 @@ final class ExplorerMap {
                 .put("address_received_micronoid", received).put("address_spent_micronoid", spent).put("coinbase", h.optBoolean("coinbase"));
             Object t = h.opt("timestamp");
             if (t instanceof Number && ((Number) t).doubleValue() > 0) row.put("timestamp", ((Number) t).doubleValue());
+            // 17 Dec (website kit 0108): the explorer's own row kind, what was paid, who it was with and a sold listing.
+            // Hints only: the phone still checks the transaction body before it shows anything from them.
+            String kind = h.optString("kind");
+            if (kind.matches("[a-z_]{1,32}")) row.put("kind", kind);
+            String with = h.optString("with");
+            if (WalletKeys.validAddress(with)) row.put("with", with);
+            String paid = digits(h.opt("paidMicro"));
+            if (paid != null) row.put("paid_micro", paid);
+            JSONObject sale = h.optJSONObject("nftSale");
+            if (sale != null && sale.optString("listingRoot").matches("[0-9a-f]{64}") && sale.optString("collectionId").matches("[0-9a-f]{64}")
+                && sale.optString("metadataHash").matches("[0-9a-f]{64}") && digits(sale.opt("serial")) != null && digits(sale.opt("askMicro")) != null
+                && WalletKeys.validAddress(sale.optString("seller")))
+                row.put("nft_sale", new JSONObject().put("listing_root", sale.getString("listingRoot")).put("collection_id", sale.getString("collectionId"))
+                    .put("serial", digits(sale.opt("serial"))).put("metadata_hash", sale.getString("metadataHash")).put("ask_micro", digits(sale.opt("askMicro")))
+                    .put("seller", sale.getString("seller")));
             rows.put(row);
         }
         Object total = body.opt("total");

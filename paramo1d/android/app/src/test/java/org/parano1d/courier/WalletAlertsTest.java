@@ -35,4 +35,18 @@ public class WalletAlertsTest {
         org.junit.Assert.assertFalse(WalletAlerts.quietAfterLocalSend(sent, sent + 31 * 60_000L));
         org.junit.Assert.assertFalse(WalletAlerts.quietAfterLocalSend(0, sent));
     }
+    /** 17 Dec: "Your NFT sold" — nothing on the first run, nothing already seen, nothing over 3 days old. */
+    @Test public void nftSoldOnlyForNewRecentSales() throws Exception {
+        org.json.JSONArray rows = new org.json.JSONArray()
+            .put(new org.json.JSONObject().put("txid", "a").put("height", 1000).put("insight", new org.json.JSONObject().put("kind", "nft_sale").put("price_micro", "33100000").put("serial", "12")))
+            .put(new org.json.JSONObject().put("txid", "b").put("height", 990).put("insight", new org.json.JSONObject().put("kind", "token_buy").put("price_micro", "1")))
+            .put(new org.json.JSONObject().put("txid", "c").put("height", 1000 - 8641).put("insight", new org.json.JSONObject().put("kind", "nft_sale").put("price_micro", "5")))
+            .put(new org.json.JSONObject().put("txid", "d").put("height", 999).put("insight", new org.json.JSONObject().put("kind", "nft_sale").put("price_micro", "5")));
+        assertEquals(0, WalletAlerts.soldToAlert(null, rows, 1000).size());
+        java.util.Set<String> seen = new java.util.HashSet<>(java.util.Arrays.asList("d"));
+        java.util.List<org.json.JSONObject> out = WalletAlerts.soldToAlert(seen, rows, 1000);
+        assertEquals(1, out.size());
+        assertEquals("a", out.get(0).getString("txid"));
+        assertEquals(0, WalletAlerts.soldToAlert(seen, rows, 0).size());
+    }
 }

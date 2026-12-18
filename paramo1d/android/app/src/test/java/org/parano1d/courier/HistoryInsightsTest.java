@@ -45,6 +45,7 @@ public class HistoryInsightsTest {
         assertEquals(i.getString("buyer"), i.getString("from"));
         assertEquals(602508L, i.getLong("listing_slot"));
         assertEquals(394749L, i.getLong("height"));
+        assertEquals("33000000", i.getString("change_micro"));
     }
 
     @Test public void aDepositStaysAPlainReceivedWithItsSender() throws Exception {
@@ -80,5 +81,22 @@ public class HistoryInsightsTest {
         assertFalse("created at or after the sale", HistoryInsights.listingMatches(answer, root, 602508, 390000));
         assertFalse("an answer for another root", HistoryInsights.listingMatches(answer, "ef".repeat(32), 602508, 394749));
         assertFalse(HistoryInsights.listingMatches(new JSONObject().put("ok", false), root, 602508, 394749));
+    }
+    /** 17 Dec (kit 0108): the explorer may count this wallet's own listing record or coin as spent. */
+    @Test public void kit0108SpentAmountsStillClassify() throws Exception {
+        assertTrue(HistoryInsights.candidate(5, 0, false));
+        assertTrue(HistoryInsights.candidate(5, 100000, false));
+        assertFalse(HistoryInsights.candidate(5, 100001, false));
+        assertTrue(HistoryInsights.candidate(5, 9_000_000, true));
+        assertFalse(HistoryInsights.candidate(0, 0, true));
+        JSONObject sale = HistoryInsights.classify(fixture(SALE), ME, SALE, 33100000L, 100000L);
+        assertEquals("nft_sale", sale.getString("kind"));
+        assertEquals("33000000", sale.getString("change_micro"));
+        assertEquals("plain", HistoryInsights.classify(fixture(SALE), ME, SALE, 33100000L, 99999L).getString("kind"));
+        JSONObject buy0 = HistoryInsights.classify(fixture(BUY), ME, BUY, 1308122200L, 0L);
+        long coin = Long.parseLong(buy0.getString("coin_micro"));
+        assertEquals("token_buy", HistoryInsights.classify(fixture(BUY), ME, BUY, 1308122200L, coin, true).getString("kind"));
+        assertEquals("plain", HistoryInsights.classify(fixture(BUY), ME, BUY, 1308122200L, coin - 1, true).getString("kind"));
+        assertEquals("plain", HistoryInsights.classify(fixture(BUY), ME, BUY, 1308122200L, coin, false).getString("kind"));
     }
 }

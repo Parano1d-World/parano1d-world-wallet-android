@@ -1246,6 +1246,22 @@ public final class MainActivity extends Activity {
                         catch (java.util.concurrent.RejectedExecutionException busy) { reply(id, failure(new Exception("Busy. Try again in a moment."))); }
                         return;
                     }
+                    if (op.equals("explorer_tx_body")) {
+                        // 17 Dec (iOS 115 Explain): one transaction's body from the explorer, for "Explain this transaction". Display only.
+                        if (data.optBoolean("paranoid_mode") || routeOn() || !privacyAllows("server_lookups"))
+                            throw new Exception("Explain uses the public explorer, which is off in Parano1d mode, while App VPN is on, and when address lookups are off.");
+                        final String txid = request.optString("txid").toLowerCase(java.util.Locale.ROOT);
+                        if (!txid.matches("[0-9a-f]{64}")) throw new Exception("Paste a 64-character transaction id.");
+                        try { assetWorker.execute(() -> { try {
+                            JSONObject body = explorerJson("https://parano1dworld.com/api/explorer/tx?id=" + txid);
+                            JSONObject tx = body.optJSONObject("tx");
+                            if (!body.optBoolean("ok") || tx == null || !txid.equals(tx.optString("txid"))) throw new Exception("The explorer doesn't know this transaction yet.");
+                            reply(id, success(new JSONObject().put("tx", tx).put("inputs", body.optJSONArray("inputs") == null ? new JSONArray() : body.getJSONArray("inputs"))
+                                .put("outputs", body.optJSONArray("outputs") == null ? new JSONArray() : body.getJSONArray("outputs"))));
+                        } catch (Exception failed) { reply(id, failure(failed)); } }); }
+                        catch (java.util.concurrent.RejectedExecutionException busy) { reply(id, failure(new Exception("Busy. Try again in a moment."))); }
+                        return;
+                    }
                     if (op.equals("history_insights")) {
                         // 17 Dec (handoff-all-1217-history-nft-sales-and-token-buys, as iOS 113): explorer-reported history rows
                         // for this wallet, each read from its transaction body to tell a token buy or an NFT sale from a
@@ -1669,7 +1685,7 @@ public final class MainActivity extends Activity {
     /** Offline mode or App VPN is on right now (false while the wallet has not loaded; callers also keep the saved answer). */
     static boolean networkBlockedNow() { JSONObject loaded = data; return loaded != null && (loaded.optBoolean("offline_mode") || (loaded.optBoolean("protected_route") && !vpnDirect)); }
     private static final Set<String> OFFLINE_BLOCKED = new HashSet<>(java.util.Arrays.asList("sync", "payment_preview", "payment_send", "receipt_verify", "broadcast_preview", "broadcast_send",
-        "asset_sync", "asset_send_prepare", "asset_send_approve", "asset_send_retry", "asset_reconcile", "asset_media", "asset_image", "usd_quote", "explorer_balance", "gift_card_held", "social_feed", "history_insights", "explorer_tx",
+        "asset_sync", "asset_send_prepare", "asset_send_approve", "asset_send_retry", "asset_reconcile", "asset_media", "asset_image", "usd_quote", "explorer_balance", "gift_card_held", "social_feed", "history_insights", "explorer_tx_body", "explorer_tx",
         "mining_status", "mining_pair", "mining_command", "mining_tune", "moderation_refresh", "gift_check", "charge_create", "charge_check", "merch_balance", "gift_card_next", "gift_card_find", "app_store_link", "wallet_link_open", "wallet_link_accept"));
     /** The address Home, NFTs and the explorer estimate show: the wallet's, or the watched one. */
     /** iOS 225 "Into": a gift card may be claimed into any wallet or account on this phone (never a typed address). */
@@ -2559,15 +2575,29 @@ public final class MainActivity extends Activity {
             if (!txid.matches("[0-9a-f]{64}") || !received.matches("[0-9]{1,18}") || !spent.matches("[0-9]{1,18}")) continue;
             JSONObject row = new JSONObject().put("txid", txid).put("height", h.optLong("height")).put("received_micro", received)
                 .put("spent_micro", spent).put("coinbase", h.optBoolean("coinbase"));
+            String with = h.optString("with");
+            if (WalletKeys.validAddress(with) && !with.equals(me) && !with.equals(HistoryInsights.MARKET)) row.put("with", with);
+            if (h.has("kind")) row.put("explorer_kind", h.optString("kind"));
             String key = me + ":" + txid;
             JSONObject insight = INSIGHTS.get(key);
             if (insight == null && bodies < 12 && Long.parseLong(received) > 0) {
                 bodies++;
                 try {
                     JSONObject body = explorerJson("https://parano1dworld.com/api/explorer/tx?id=" + txid);
-                    insight = HistoryInsights.classify(body, me, txid, Long.parseLong(received), Long.parseLong(spent));
+                    insight = HistoryInsights.classify(body, me, txid, Long.parseLong(received), Long.parseLong(spent), h.has("kind"));
                     if (insight != null) INSIGHTS.put(key, insight);
                 } catch (Exception unavailable) { /* shown as a plain row; asked again next time */ }
+            }
+            // 17 Dec (kit 0108): a sale of a listing this phone never saw takes its NFT from the explorer's nftSale, but only
+            // when the seller is this wallet and the listing's output is the sale's listing-record input.
+            JSONObject sale = h.optJSONObject("nft_sale");
+            if (insight != null && "nft_sale".equals(insight.optString("kind")) && !insight.has("collection_id") && insight.has("listing_slot") && sale != null
+                && me.equals(sale.optString("seller")) && insight.optString("price_micro").equals(sale.optString("ask_micro"))) {
+                String root = sale.optString("listing_root");
+                JSONObject answer = LISTING_OUTPUTS.get(root);
+                if (answer == null && lookups < 10) { lookups++; try { answer = explorerJson("https://parano1dworld.com/api/explorer/output/" + root); LISTING_OUTPUTS.put(root, answer); } catch (Exception notIndexed) { answer = null; } }
+                if (HistoryInsights.listingMatches(answer, root, insight.optLong("listing_slot", -1), insight.optLong("height", 0)))
+                    insight.put("collection_id", sale.getString("collection_id")).put("serial", sale.getString("serial")).put("metadata_hash", sale.getString("metadata_hash")).put("listing_root", root);
             }
             if (insight != null && "nft_sale".equals(insight.optString("kind")) && !insight.has("collection_id") && insight.has("listing_slot")) {
                 for (int j = 0; j < listings.length() && j < 300; j++) {
@@ -2588,9 +2618,12 @@ public final class MainActivity extends Activity {
                     }
                 }
             }
+            if (insight != null && !insight.has("from") && row.has("with") && Long.parseLong(received) > Long.parseLong(spent)) insight.put("from", row.getString("with"));
             if (insight != null) row.put("insight", insight);
             rows.put(row);
         }
+        // 17 Dec (iOS 115): "Your NFT sold" for sales the phone's own checks confirmed (WalletAlerts.nftSold decides).
+        try { if (application != null) WalletAlerts.nftSold(application, me, rows, data.optJSONObject("chain") == null ? 0 : data.getJSONObject("chain").optLong("height"), true); } catch (Exception noAlert) { }
         return new JSONObject().put("address", me).put("rows", rows).put("fetched_ms", System.currentTimeMillis());
     }
     /** iOS 188 item 52 / ExplorerClient.address: display-only balance from the public explorer. Never cached to disk. */
