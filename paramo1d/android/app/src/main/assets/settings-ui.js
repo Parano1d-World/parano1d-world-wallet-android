@@ -535,18 +535,39 @@ function settingsAccounts(manage = false) {
   const a = state.accounts || { wallets: [] };
   const roots = a.wallets, current = roots.find((w) => w.root === a.selected_root) || roots[0];
   const call = (op, args = {}, done) => run(null, async () => { const next = await native(op, args); state = next; render(); refreshSettings(); done?.(next); });
-  const ask = (title, label, value, save) => {
+  const ask = (title, label, value, save, note) => {
     const input = element('input', { value, maxlength: '40', 'aria-label': label });
     const go = element('button', { class: 'primary-button', text: 'Save', onclick: () => { const name = input.value.trim(); if (!name) return; $('modal').close(); save(name); } });
-    modal(title, [element('label', { class: 'field' }, element('span', { text: label }), input), element('p', { class: 'card-note', text: 'The name is saved only on this device.' }), go,
+    modal(title, [note ? element('p', { class: 'rename-what', id: 'rename-what', text: note }) : '', element('label', { class: 'field' }, element('span', { text: label }), input),
+      element('p', { class: 'card-note', text: 'The name is saved only on this device. Names never change addresses, keys or backups.' }), go,
       element('button', { class: 'outline-button', text: 'Cancel', onclick: here })], 'WALLETS');
   };
+  // 19 Dec (owner: "make it clearer what you are naming"; handoff-all-1219-wallet-and-key-naming): a pencil by every
+  // name, a sheet that says which level it renames and what it covers, and KEY / WALLET labels.
+  const shortAddr = (address) => `${address.slice(0, 9)}…${address.slice(-6)}`;
+  const DEFAULT_KEY_NAME = /^(Wallet \d+|Main wallet)$/;
+  const renameKey = (w) => {
+    const names = w.accounts.slice(0, 3).map(acc => `${acc.name} (${shortAddr(acc.address)})`).join(', ') + (w.accounts.length > 3 ? ', …' : '');
+    ask('Rename master key', 'Master key name', w.name, (name) => call('accounts_rename_root', { root: w.root, name }, here),
+      w.accounts.length === 1 ? `This key holds 1 wallet: ${names}. The key's backup is unchanged.` : `This key holds ${w.accounts.length} wallets: ${names}. The key's backup is unchanged.`);
+  };
+  const renameWallet = (w, acc) => ask('Rename wallet', 'Wallet name', acc.name, (name) => call('accounts_rename', { root: w.root, index: acc.index, name }, () => {
+    // When the key holds only this wallet and still has its default name, offer to name both (never silently).
+    if (w.accounts.length === 1 && DEFAULT_KEY_NAME.test(w.name) && name !== w.name) modal('Name the key too?', [
+      element('p', { text: `Also call the key "${name}"? It is now called "${w.name}".` }),
+      element('button', { class: 'primary-button', id: 'rename-key-too', text: 'Yes', onclick: () => { $('modal').close(); call('accounts_rename_root', { root: w.root, name }, here); } }),
+      element('button', { class: 'outline-button', id: 'rename-key-keep', text: `Keep "${w.name}"`, onclick: here })], 'WALLETS');
+    else here();
+  }), `This address: ${shortAddr(acc.address)}, under the key ${w.name}.`);
+  const pencil = (label, onclick, id) => element('button', { class: 'icon-button rename-pencil', id, 'aria-label': label, onclick }, icon('pencil'));
+  const levelChip = (text) => element('small', { class: 'account-tag level-tag', text });
   const confirmRemove = (title, text, action) => modal(title, [element('p', { text }),
     element('button', { class: 'primary-button danger-fill', text: 'Remove from this device', onclick: action }),
     element('button', { class: 'outline-button', text: 'Cancel', onclick: here })], 'WALLETS');
   const rootMenu = (w, i) => modal(w.name, [element('div', { class: 'modal-actions' },
-    element('button', { text: 'Rename', onclick: () => ask('Rename wallet', 'Wallet name', w.name, (name) => call('accounts_rename_root', { root: w.root, name }, here)) }),
-    w.root === a.default_root ? '' : element('button', { text: 'Set as default', onclick: () => { $('modal').close(); call('accounts_default', { root: w.root }, here); } }),
+    w.root === current?.root ? '' : element('button', { id: 'key-open', text: 'Open this key', onclick: () => { $('modal').close(); call('accounts_select', { root: w.root }, here); } }),
+    element('button', { id: 'key-rename', text: 'Rename key', onclick: () => renameKey(w) }),
+    w.root === a.default_root ? '' : element('button', { id: 'key-default', text: 'Open at launch if the last wallet is gone', onclick: () => { $('modal').close(); call('accounts_default', { root: w.root }, here); } }),
     roots.length > 1 ? element('button', { text: 'Reorder wallets', onclick: reorderWallets }) : '',
     element('button', { text: w.hidden ? 'Show in the main list' : 'Hide from the main list', onclick: () => { $('modal').close(); call('accounts_hide', { root: w.root, hidden: !w.hidden }, here); } }),
     w.origin ? '' : element('button', { class: 'danger', text: 'Remove from this device', onclick: () => confirmRemove(`Remove ${w.name}?`, 'This deletes its local key and saved account list from this phone. It does not move or erase on-chain funds. Confirm you have its master key backup. Pending payments block removal.', () => { $('modal').close(); call('accounts_remove_root', { root: w.root }, here); }) }))], 'WALLET');
@@ -568,7 +589,7 @@ function settingsAccounts(manage = false) {
     onDone: here });
   const walletRow = (w, i) => element('div', { class: `account-root${w.root === current?.root ? ' selected' : ''}`, 'data-root': w.root },
     element('button', { class: 'settings-row icon-row', 'aria-pressed': String(w.root === current?.root), onclick: () => { if (w.root !== current?.root) call('accounts_select', { root: w.root }, here); } },
-      settingsIcon('wallet'), element('span', { class: 'row-text' }, element('strong', { text: w.name }),
+      settingsIcon('wallet'), element('span', { class: 'row-text' }, element('strong', { text: w.name }), levelChip('KEY'),
         element('small', { class: 'addr', text: `${w.root.slice(0, 10)}…${w.root.slice(-6)}` }),
         w.root === a.default_root ? element('small', { class: 'account-tag', text: 'DEFAULT' }) : '', w.hidden ? element('small', { class: 'account-tag muted', text: 'HIDDEN FROM MAIN LIST' }) : ''),
       w.root === current?.root ? element('span', { class: 'row-check on', 'aria-hidden': 'true' }, icon('check')) : element('span')),
@@ -578,7 +599,7 @@ function settingsAccounts(manage = false) {
       settingsIcon('person'), element('span', { class: 'row-text' }, element('strong', { text: acc.name }), element('small', { class: 'addr', text: `${acc.address.slice(0, 10)}…${acc.address.slice(-6)} · #${acc.index}${acc.used ? ' · used' : ''}` })),
       acc.index === current.selected ? element('span', { class: 'row-check on', 'aria-hidden': 'true' }, icon('check')) : element('span')),
     element('button', { class: 'icon-button', 'aria-label': `Options for ${acc.name}`, onclick: () => modal(acc.name, [element('div', { class: 'modal-actions' },
-      element('button', { text: 'Rename', onclick: () => ask('Rename account', 'Account name', acc.name, (name) => call('accounts_rename', { root: current.root, index: acc.index, name }, here)) }),
+      element('button', { text: 'Rename', onclick: () => renameWallet(current, acc) }),
       current.accounts.length > 1 ? element('button', { class: 'danger', text: 'Remove account', onclick: () => confirmRemove(`Remove ${acc.name}?`, 'This removes the account from the list, not its funds or master key. You can derive it again with its account index.', () => { $('modal').close(); call('accounts_remove', { root: current.root, index: acc.index }, here); }) }) : '',
       element('button', { text: 'Cancel', onclick: here }))], 'ACCOUNT') }, icon('more')));
   const scanFrom = current?.scan_next || 0;
@@ -594,8 +615,8 @@ function settingsAccounts(manage = false) {
     const pick = () => { if (!open) call('accounts_select', { root: w.root, index: acc.index }, here); };
     return element('div', { class: `wallet-card${open ? ' open' : ''}`, 'data-address': acc.address, 'data-index': String(acc.index) },
       element('div', { class: 'wallet-card-top' },
-        element('button', { class: 'wallet-card-name', 'aria-label': `Rename ${acc.name}`, onclick: () => ask('Rename wallet', 'Wallet name', acc.name, (name) => call('accounts_rename', { root: w.root, index: acc.index, name }, here)) },
-          element('strong', { text: acc.name }), icon('pencil')),
+        element('button', { class: 'wallet-card-name', 'aria-label': `Rename wallet ${acc.name}`, onclick: () => renameWallet(w, acc) },
+          element('strong', { text: acc.name }), icon('pencil')), levelChip('WALLET'),
         open ? element('small', { class: 'account-tag', text: 'OPEN' }) : '', w.root === a.default_root && acc.index === 0 ? element('small', { class: 'account-tag muted', text: 'DEFAULT' }) : '',
         acc.index === 0 || w.accounts.length < 2 ? '' : element('button', { class: 'icon-button wallet-card-trash', 'aria-label': `Remove ${acc.name}`, onclick: () => confirmRemove(`Remove ${acc.name}?`, 'This removes the wallet from this list, not its funds or master key. You can add it again from the same key.', () => { $('modal').close(); call('accounts_remove', { root: w.root, index: acc.index }, here); }) }, icon('trash'))),
       // The card content opens the wallet; the icons are real buttons of their own (iOS: a big button swallows inner taps).
@@ -610,17 +631,21 @@ function settingsAccounts(manage = false) {
   const total = (w) => {
     let sum = 0n, all = true;
     for (const acc of w.accounts) { const k = (acc.address === openAddress && state.chain?.balance ? WalletBalances.afterSending(acc.address, { balance: state.chain.balance, height: state.chain.balance_height || state.chain.height }) : saved(acc.address))?.balance; if (k == null) { all = false; continue; } try { sum += microNoid(k); } catch { all = false; } }
-    return element('div', { class: 'wallet-total' }, element('small', { text: `${w.name} · ${w.accounts.length} wallet${w.accounts.length === 1 ? '' : 's'}` }),
+    return element('div', { class: 'wallet-total' }, element('div', { class: 'wallet-key-head' }, levelChip('KEY'),
+        element('small', { text: `${w.name} · ${w.accounts.length} wallet${w.accounts.length === 1 ? '' : 's'}` }), pencil(`Rename key ${w.name}`, () => renameKey(w), 'current-key-rename')),
       element('strong', { text: hideBalances ? '••••' : `${formatMicronoid(sum)} NOID` }), all ? '' : element('small', { class: 'card-note', text: 'Wallets not checked yet aren’t counted.' }));
   };
   const add = (w) => element('button', { class: 'primary-button', id: w === current ? 'accounts-add' : undefined, text: 'Add wallet under this key', onclick: () => call('accounts_add', { root: w.root }, (r) => { if (r.added_used) toast(`Found ${r.added_used} used wallet${r.added_used === 1 ? '' : 's'} from this key.`); }) });
-  const otherKey = (w) => element('details', { class: 'wallet-key', 'data-root': w.root }, element('summary', {}, element('strong', { text: w.name }), element('small', { text: ` · ${w.accounts.length} wallet${w.accounts.length === 1 ? '' : 's'}` })),
+  const otherKey = (w) => element('details', { class: 'wallet-key', 'data-root': w.root }, element('summary', {}, levelChip('KEY'), element('strong', { text: w.name }), element('small', { text: ` · ${w.accounts.length} wallet${w.accounts.length === 1 ? '' : 's'}` }),
+      // 19 Dec (iOS 117): each other key has its own pencil and ⋯ menu (Open this key, Rename, Open at launch if the last wallet is gone).
+      pencil(`Rename key ${w.name}`, (e) => { e.preventDefault(); renameKey(w); }),
+      element('button', { class: 'icon-button', 'aria-label': `Options for key ${w.name}`, onclick: (e) => { e.preventDefault(); rootMenu(w); } }, icon('more'))),
     ...orderedAccounts(w).map(acc => card(w, acc)));
   const others = roots.filter(w => w !== current && !w.hidden);
   if (manage) return ['Organize wallets', [settingsBack('Your wallets', () => openSettingsPage('accounts')),
     settingsSection('Master keys', ...roots.map(walletRow),
       roots.length > 1 ? settingsRow({ icon: 'menu', title: 'Reorder wallets', id: 'accounts-reorder-wallets', onclick: reorderWallets }) : '',
-      element('p', { class: 'card-note', text: 'Use each wallet’s menu to rename, set a default, hide, or remove it. Reorder wallets lets you drag them into any order. Your default opens at the next unlock. Hiding changes only this list, not on-chain visibility.' }),
+      element('p', { class: 'card-note', text: 'Use each key’s menu to rename, choose which opens if the last one is gone, hide, or remove it. Reorder wallets lets you drag them into any order. The wallet you used last opens at the next unlock; the default opens only if that one is gone or hidden. Hiding changes only this list, not on-chain visibility.' }),
       ''),
     current ? settingsSection(`Wallets under ${current.name}`, ...orderedAccounts(current).map(accountRow),
       current.accounts.length > 1 ? settingsRow({ icon: 'menu', title: 'Reorder accounts', id: 'accounts-reorder', onclick: reorderAccounts }) : '') : '',

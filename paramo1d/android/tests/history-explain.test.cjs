@@ -7,7 +7,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const { bridge, server, output } = require('./ui.test.cjs');
 
 const tx = (n) => n.repeat(64 / n.length);
-const BUY = tx('b1'), SALE = tx('5a'), DUST1 = tx('d1'), DUST2 = tx('d2'), LOOK = tx('1c'), COIN = tx('c0'), REWARD = tx('e7');
+const NFTBUY = tx('9b'), BUY = tx('b1'), SALE = tx('5a'), DUST1 = tx('d1'), DUST2 = tx('d2'), LOOK = tx('1c'), COIN = tx('c0'), REWARD = tx('e7');
 const MARKET = 'o1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqzd5kxq';
 const FUND = 'o1r3djxaz54k47kr54x76cwqkhl6xqucescv943m5m8uvc5w6x7euqct3h07';
 const CONTACT = 'o1abcde' + 'x'.repeat(48) + 'zzzzz', TWIN = 'o1abcde' + 'y'.repeat(48) + 'zzzzz';
@@ -41,11 +41,12 @@ const STRANGER1 = 'o1' + 'k'.repeat(58), STRANGER2 = 'o1' + 'm'.repeat(58), BUYE
             { txid: f.DUST2, height: 399960, received_micro: '1000', spent_micro: '0', with: f.STRANGER2 },
             { txid: f.LOOK, height: 399950, received_micro: '2000000', spent_micro: '0', insight: { kind: 'plain', from: f.TWIN } },
             { txid: f.COIN, height: 399940, received_micro: '300000', spent_micro: '0', coinbase: true },
+            { txid: f.NFTBUY, height: 399995, received_micro: '6990200', spent_micro: '40100000', explorer_kind: 'nft_buy', insight: { kind: 'nft_buy', price_micro: '33000000', fee_micro: '9800', total_micro: '33109800', seller: f.BUYER, collection_id: 'c2'.repeat(32), serial: '12', metadata_hash: 'd3'.repeat(32), listing_root: 'a1'.repeat(32), listing_slot: 3, height: 399995 } },
             { txid: f.REWARD, height: 399930, received_micro: '400000', spent_micro: '0', insight: { kind: 'plain', from: f.FUND } }] });
         }
         return base(id, encoded);
       };
-    }, { BUY, SALE, DUST1, DUST2, LOOK, COIN, REWARD, MARKET, FUND, TWIN, BUYER, STRANGER1, STRANGER2 });
+    }, { NFTBUY, BUY, SALE, DUST1, DUST2, LOOK, COIN, REWARD, MARKET, FUND, TWIN, BUYER, STRANGER1, STRANGER2 });
     await page.goto(`http://127.0.0.1:${server.address().port}/`);
     await page.waitForFunction(() => typeof state === 'object' && !!state?.profile);
     await page.evaluate((c) => { testState.chain = { height: 400000, balance: '1.000000' }; testState.backup_saved = true; testState.contacts = [{ name: 'Alex', address: c }]; paramo1dUpdate(JSON.parse(JSON.stringify(testState))); }, CONTACT);
@@ -111,6 +112,24 @@ const STRANGER1 = 'o1' + 'k'.repeat(58), STRANGER2 = 'o1' + 'm'.repeat(58), BUYE
     await page.click('#explain-back');
     assert.equal(await page.locator('#tx-explain').count(), 1, 'back to the card');
     checks.push('“Explain this transaction”: kind, paid by, each output, fee and block; display only; Back returns to the card');
+
+    // 18 Dec (kit 0112): an NFT bought from a listing has its own row and card.
+    await page.evaluate(() => { $('modal').close(); showHistory(); historyView.shown = 50; renderHistory(); });
+    const buyRow = await rowText(NFTBUY);
+    assert.match(buyRow, /^Bought NFT #12/);
+    assert.match(buyRow, /−33\.109800 NOID/);
+    assert.equal(await page.locator(`#history-list [data-txid="${NFTBUY}"] .history-icon.nft-bought`).count(), 1);
+    assert.ok(buyRow.includes(`${BUYER.slice(0, 9)}…`), 'the row line names the seller');
+    await page.click('#history-filter [data-filter="sent"]').catch(async () => { await page.evaluate(() => { historyView.filter = 'sent'; renderHistory(); }); });
+    assert.equal(await page.locator(`#history-list [data-txid="${NFTBUY}"]`).count(), 1, 'under Sent');
+    await page.evaluate(() => { historyView.filter = 'all'; renderHistory(); });
+    await page.click(`#history-list [data-txid="${NFTBUY}"]`);
+    const buyCard = await page.locator('#modal').innerText();
+    for (const line of ['NFT bought', 'Price paid', '33.000000 NOID', 'Network fee', '0.009800 NOID', 'Total from your balance', '−33.109800 NOID', 'Bought from', 'NFT went to', 'This wallet'])
+      assert.ok(buyCard.includes(line), `buy card shows "${line}"`);
+    assert.equal(await page.locator('#tx-explain').innerText(), 'You bought NFT #12 from a listing for 33.000000 NOID plus a 0.009800 NOID network fee. The NFT is now in your wallet and the seller was paid.');
+    await page.screenshot({ path: path.join(output, 'history-nft-bought.png') });
+    checks.push('NFT bought (kit 0112): “Bought NFT #12” row under Sent with the seller; card with price, fee, total, seller, “This wallet” and the Explain sentence');
 
     // Hidden balances hide the amounts in the sentence.
     await page.evaluate(() => { $('modal').close(); hideBalances = true; showHistory(); historyView.shown = 50; renderHistory(); });

@@ -2600,6 +2600,23 @@ public final class MainActivity extends Activity {
                     if (insight != null) INSIGHTS.put(key, insight);
                 } catch (Exception unavailable) { /* shown as a plain row; asked again next time */ }
             }
+            // 18 Dec (kit 0112): an NFT this wallet bought, marked by the explorer and checked against the body and the
+            // listing's own output (older than the purchase, in the purchase's listing-record input slot).
+            if (insight == null && bodies < 12 && "nft_buy".equals(h.optString("kind")) && Long.parseLong(spent) > Long.parseLong(received)) {
+                bodies++;
+                try {
+                    JSONObject body = explorerJson("https://parano1dworld.com/api/explorer/tx?id=" + txid);
+                    JSONObject buy = HistoryInsights.classifyBuy(body, me, txid, Long.parseLong(received), Long.parseLong(spent), h.optJSONObject("nft_sale"));
+                    if (buy != null) {
+                        String root = buy.getString("listing_root");
+                        JSONObject answer = LISTING_OUTPUTS.get(root);
+                        if (answer == null && lookups < 10) { lookups++; try { answer = explorerJson("https://parano1dworld.com/api/explorer/output/" + root); LISTING_OUTPUTS.put(root, answer); } catch (Exception notIndexed) { answer = null; } }
+                        if (!HistoryInsights.listingMatches(answer, root, buy.optLong("listing_slot", -1), buy.optLong("height", 0))) buy = null;
+                    }
+                    // A buy that doesn't check out stays a plain "Sent" row; it is asked again next time (the listing may not be indexed yet).
+                    if (buy != null) { insight = buy; INSIGHTS.put(key, insight); }
+                } catch (Exception unavailable) { /* shown as a plain row; asked again next time */ }
+            }
             // 17 Dec (kit 0108): a sale of a listing this phone never saw takes its NFT from the explorer's nftSale, but only
             // when the seller is this wallet and the listing's output is the sale's listing-record input.
             JSONObject sale = h.optJSONObject("nft_sale");
@@ -2952,7 +2969,7 @@ public final class MainActivity extends Activity {
         if (op.equals("boot") && AppCode.erasePending(application)) AppCode.completePendingErase(application, this::eraseLocalWalletKey);
         if (op.equals("boot") && data.has("seed_hex")) {
             WalletAccounts.ensure(data);
-            if (WalletAccounts.openDefault(data)) { data.put("chain", new JSONObject()); clearWalletCaches(); }
+            if (WalletAccounts.openAtLaunch(data)) { data.put("chain", new JSONObject()); clearWalletCaches(); }
             store.save(data);
         }
         if (op.equals("boot")) { if (data.has("seed_hex") && !offline()) NodeSyncJob.schedule(application, data.optJSONObject("prefs") == null || data.getJSONObject("prefs").optBoolean("background_node", true)); runOnUiThread(() -> applySystemTheme(data.optJSONObject("settings").optString("theme", "system"))); if(data.has("seed_hex")) { ensureDefaultDelivery(); if(data.optBoolean("background_delivery",true) || data.optBoolean("protected_route")) askNotificationPermission(); } return view(); }

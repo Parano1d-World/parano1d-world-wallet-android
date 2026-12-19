@@ -1420,3 +1420,12 @@ dialog{border-radius:24px}dialog h2{font:700 22px var(--sans)}
    longer languages so the row's title keeps its room. */
 :root:not([lang="en"]) :is(.settings-line.icon-row,.connection-card-heading) .connection-toggle>span:first-child{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 :root:not([lang="en"]) :is(.settings-line.icon-row,.connection-card-heading) .connection-toggle{min-width:44px}
+/* 19 Dec (handoff-all-1219-wallet-and-key-naming): KEY / WALLET labels and a pencil by every name. */
+.wallet-key-head{display:flex;align-items:center;gap:6px}
+.wallet-key-head .rename-pencil{margin-left:auto}
+.level-tag{margin-right:6px}
+.wallet-key summary{display:flex;align-items:center;gap:4px}
+.wallet-key summary .rename-pencil{margin-left:auto}
+.rename-what{font-size:14px;line-height:1.4;margin:0 0 10px}
+.wallet-key summary::before{content:'▸';font-size:12px;margin-right:4px}
+.wallet-key[open] summary::before{content:'▾'}

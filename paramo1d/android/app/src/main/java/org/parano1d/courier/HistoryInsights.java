@@ -92,6 +92,50 @@ final class HistoryInsights {
     }
 
     /**
+     * 18 Dec (website kit 0112, handoff-all-1218-nft-purchase-history-and-category-icon): an NFT this wallet bought from a
+     * listing. The explorer marks the row kind "nft_buy" with nftSale; the phone then checks the transaction body:
+     * this wallet's net is negative, the seller is a valid address that isn't this wallet, exactly one 0 NOID asset
+     * output goes to this wallet, and exactly one input is the 0.1 NOID listing record (its slot is checked against the
+     * listing's own output by the caller, with listingMatches). Display only. Null when anything doesn't fit.
+     * `sale` is the explorer row's nft_sale (ExplorerMap keys) or, failing that, the body's own nftSale.
+     */
+    static JSONObject classifyBuy(JSONObject body, String me, String txid, long receivedMicro, long spentMicro, JSONObject sale) throws Exception {
+        if (body == null || !body.optBoolean("ok") || !validAddress(me) || spentMicro <= receivedMicro) return null;
+        JSONObject tx = body.optJSONObject("tx");
+        if (tx == null || !txid.equals(tx.optString("txid")) || !txid.matches("[0-9a-f]{64}")) return null;
+        JSONObject s = sale != null ? sale : null;
+        String root, collection, hash, serial, ask, seller;
+        if (s != null) {
+            root = s.optString("listing_root"); collection = s.optString("collection_id"); hash = s.optString("metadata_hash");
+            serial = s.optString("serial"); ask = s.optString("ask_micro"); seller = s.optString("seller");
+        } else {
+            JSONObject b = body.optJSONObject("nftSale") != null ? body.optJSONObject("nftSale") : tx.optJSONObject("nftSale");
+            if (b == null) return null;
+            root = b.optString("listingRoot"); collection = b.optString("collectionId"); hash = b.optString("metadataHash");
+            serial = String.valueOf(b.opt("serial")); ask = String.valueOf(b.opt("askMicro")); seller = b.optString("seller");
+        }
+        if (!root.matches("[0-9a-f]{64}") || !collection.matches("[0-9a-f]{64}") || !hash.matches("[0-9a-f]{64}") || !serial.matches("[0-9]{1,20}")
+            || !ask.matches("[0-9]{1,18}") || !validAddress(seller) || seller.equals(me)) return null;
+        long[][] inputs = amounts(body.optJSONArray("inputs"));
+        JSONArray outputList = body.optJSONArray("outputs");
+        long[][] outputs = amounts(outputList);
+        if (inputs == null || outputs == null) return null;
+        int assetToMe = 0;
+        for (int i = 0; i < outputs.length; i++) if (outputs[i][0] == 0 && me.equals(outputList.getJSONObject(i).optString("owner"))) assetToMe++;
+        int listing = -1, count = 0;
+        for (int i = 0; i < inputs.length; i++) if (inputs[i][0] == LISTING_RECORD_MICRO) { listing = i; count++; }
+        if (assetToMe != 1 || count != 1 || inputs[listing][1] < 0) return null;
+        long fee = whole(tx.opt("feeMicro")), total = spentMicro - receivedMicro;
+        Object height = tx.opt("height");
+        JSONObject out = new JSONObject().put("kind", "nft_buy").put("price_micro", ask).put("total_micro", Long.toString(total))
+            .put("seller", seller).put("collection_id", collection).put("serial", serial).put("metadata_hash", hash)
+            .put("listing_root", root).put("listing_slot", inputs[listing][1]);
+        if (fee >= 0) out.put("fee_micro", Long.toString(fee));
+        if (height instanceof Number) out.put("height", ((Number) height).longValue());
+        return out;
+    }
+
+    /**
      * A sale is tied to one of this wallet's saved listings only when /api/explorer/output/&lt;root&gt; places the
      * listing's output in the sale's listing-record input slot, created at an earlier block.
      */

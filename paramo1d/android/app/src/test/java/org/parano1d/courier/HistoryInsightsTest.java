@@ -99,4 +99,41 @@ public class HistoryInsightsTest {
         assertEquals("plain", HistoryInsights.classify(fixture(BUY), ME, BUY, 1308122200L, coin - 1, true).getString("kind"));
         assertEquals("plain", HistoryInsights.classify(fixture(BUY), ME, BUY, 1308122200L, coin, false).getString("kind"));
     }
+    /** 18 Dec (kit 0112): an NFT this wallet bought from a listing, checked against the transaction body. */
+    @Test public void nftBuyIsCheckedAgainstTheBody() throws Exception {
+        String tx = "b0".repeat(32), seller = HistoryInsights.MARKET.replace("zd5kxq", "zd5kxq"), root = "a1".repeat(32), coll = "c2".repeat(32), hash = "d3".repeat(32);
+        // A seller that is a valid address and not this wallet.
+        seller = "o1ksxzdyhg5s4w4wznua9qjw3rj2grvgk023dhhnzngzewqf6krvesj9gw8k";
+        java.util.function.Supplier<JSONObject> body = () -> { try { return new JSONObject().put("ok", true)
+            .put("tx", new JSONObject().put("txid", tx).put("height", 401000).put("feeMicro", 9800).put("inputOwner", ME))
+            .put("inputs", new org.json.JSONArray().put(new JSONObject().put("amountMicro", 100000).put("slot", 3)).put(new JSONObject().put("amountMicro", 40000000).put("slot", 0)))
+            .put("outputs", new org.json.JSONArray().put(new JSONObject().put("owner", ME).put("amountMicro", 0))
+                .put(new JSONObject().put("owner", "o1ksxzdyhg5s4w4wznua9qjw3rj2grvgk023dhhnzngzewqf6krvesj9gw8k").put("amountMicro", 33100000))
+                .put(new JSONObject().put("owner", ME).put("amountMicro", 6990200))); } catch (Exception e) { throw new RuntimeException(e); } };
+        JSONObject sale = new JSONObject().put("listing_root", root).put("collection_id", coll).put("serial", "12").put("metadata_hash", hash).put("ask_micro", "33000000").put("seller", seller);
+        JSONObject b = HistoryInsights.classifyBuy(body.get(), ME, tx, 6990200L, 40100000L, sale);
+        assertEquals("nft_buy", b.getString("kind"));
+        assertEquals("33000000", b.getString("price_micro"));
+        assertEquals("33109800", b.getString("total_micro"));
+        assertEquals("9800", b.getString("fee_micro"));
+        assertEquals(3, b.getLong("listing_slot"));
+        assertEquals(401000, b.getLong("height"));
+        assertEquals("12", b.getString("serial"));
+        assertNull(HistoryInsights.classifyBuy(body.get(), ME, tx, 40100000L, 6990200L, sale));                                  // net positive
+        assertNull(HistoryInsights.classifyBuy(body.get(), ME, tx, 6990200L, 40100000L, new JSONObject(sale.toString()).put("seller", ME)));  // seller is me
+        assertNull(HistoryInsights.classifyBuy(body.get(), ME, tx, 6990200L, 40100000L, new JSONObject(sale.toString()).put("listing_root", "x")));
+        JSONObject noAsset = body.get(); noAsset.getJSONArray("outputs").getJSONObject(0).put("owner", seller);
+        assertNull(HistoryInsights.classifyBuy(noAsset, ME, tx, 6990200L, 40100000L, sale));                                        // the NFT didn't come here
+        JSONObject noListing = body.get(); noListing.getJSONArray("inputs").getJSONObject(0).put("amountMicro", 200000);
+        assertNull(HistoryInsights.classifyBuy(noListing, ME, tx, 6990200L, 40100000L, sale));                                       // no listing record
+        assertNull(HistoryInsights.classifyBuy(body.get(), ME, "ff".repeat(32), 6990200L, 40100000L, sale));                         // another tx
+        // The body's own nftSale when the row has none.
+        JSONObject own = body.get(); own.put("nftSale", new JSONObject().put("listingRoot", root).put("collectionId", coll).put("serial", 12).put("metadataHash", hash).put("askMicro", "33000000").put("seller", seller));
+        assertEquals("nft_buy", HistoryInsights.classifyBuy(own, ME, tx, 6990200L, 40100000L, null).getString("kind"));
+        // The listing must be older and in the purchase's listing slot.
+        JSONObject out = new JSONObject().put("ok", true).put("root", root).put("matches", new org.json.JSONArray().put(new JSONObject().put("slot", 3).put("height", 400000)));
+        assertTrue(HistoryInsights.listingMatches(out, root, 3, 401000));
+        assertFalse(HistoryInsights.listingMatches(out, root, 2, 401000));
+        assertFalse(HistoryInsights.listingMatches(out, root, 3, 400000));
+    }
 }

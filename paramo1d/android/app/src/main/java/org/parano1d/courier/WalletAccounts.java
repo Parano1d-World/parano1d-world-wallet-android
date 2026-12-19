@@ -143,6 +143,25 @@ final class WalletAccounts {
             .put("accounts", new JSONArray().put(new JSONObject().put("index", 0).put("name", "Account 1").put("address", root))).put("selected", 0));
         data.put("wallets", list).put("selected_root", root);
     }
+    /**
+     * 19 Dec (iOS 117, tester: "every time I log in it switches to the first address"): the wallet open at launch is
+     * the one that was open last. Only when that key is gone or hidden does the default open, then the first visible
+     * key. (Separate keys are added only after their backup is verified, so the last one is never an unbacked key.)
+     * True when the open wallet changed.
+     */
+    static boolean openAtLaunch(JSONObject data) {
+        String last = data.optString("selected_root", "");
+        JSONObject open = null;
+        try { open = find(data, last); } catch (Exception gone) { open = null; }
+        if (open != null && !open.optBoolean("hidden")) return false;
+        String fallback = null, def = data.optString("default_root", "");
+        try { if (!def.isEmpty() && !find(data, def).optBoolean("hidden")) fallback = def; } catch (Exception gone) { data.remove("default_root"); }
+        JSONArray list = wallets(data);
+        for (int i = 0; fallback == null && i < list.length(); i++) if (!list.optJSONObject(i).optBoolean("hidden")) fallback = list.optJSONObject(i).optString("root");
+        if (fallback == null || fallback.equals(last)) return false;
+        try { data.put("selected_root", fallback); } catch (Exception unchanged) { return false; }
+        return true;
+    }
     /** The opening wallet after an unlock (iOS "Your default opens at the next unlock"). */
     static boolean openDefault(JSONObject data) {
         String root = data.optString("default_root", "");

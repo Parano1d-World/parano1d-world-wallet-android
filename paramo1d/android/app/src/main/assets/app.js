@@ -659,6 +659,8 @@ function historyWho(e) {
     const to = e.r.to || (state.prepared_payments || []).find(p => p.txid === e.r.txid)?.to;
     if (to) return to;
   }
+  // 18 Dec (kit 0112): an NFT bought from a listing names its seller.
+  if (ins?.kind === 'nft_buy' && /^o1[0-9a-z]{58}$/.test(ins.seller || '')) return ins.seller;
   if (ins && ins.kind !== 'token_buy' && ins.from && historyGroup(e) !== 'sent') return ins.from;
   // 17 Dec (kit 0108): the explorer's own counterparty when no checked sender is known.
   if (e.kind === 'explorer' && ins?.kind !== 'token_buy' && /^o1[0-9a-z]{58}$/.test(e.x.with || '')) return e.x.with;
@@ -673,6 +675,8 @@ function explainSentence(kind, d = {}) {
   switch (kind) {
     case 'token_buy': return hideBalances ? 'You paid the market for tokens and a network fee. The rest of the coin came straight back as change.'
       : `You paid ${micro(d.paid_micro)} NOID to the market for tokens and a ${micro(d.fee_micro)} NOID network fee. The other ${micro(d.change_micro)} NOID came straight back as change.`;
+    case 'nft_buy': { const what = d.what || 'an NFT'; return hideBalances ? `You bought ${what} from a listing and paid a network fee. The NFT is now in your wallet and the seller was paid.`
+      : `You bought ${what} from a listing for ${micro(d.price_micro)} NOID plus a ${micro(d.fee_micro || '0')} NOID network fee. The NFT is now in your wallet and the seller was paid.`; }
     case 'nft_sale': { const what = d.what || 'your NFT'; return hideBalances ? `A buyer bought ${what}. The NFT went to them and the sale price arrived in your wallet.` : `A buyer bought ${what}. The NFT went to them and ${micro(d.change_micro || d.price_micro)} NOID arrived in your wallet.`; }
     case 'stake': return `You locked ${hiddenOr(d.amount)} ${d.name} until block ${Number(d.to || 0).toLocaleString('en-US')}. They stay in your wallet.`;
     case 'combine': return 'You combined your coins into one. Only the network fee left the wallet.';
@@ -738,14 +742,17 @@ function soldNft(ins) {
   const name = coll?.name || media?.name || 'NFT';
   return { name, serial: ins.serial, thumbnail: media?.thumbnail || '', title: ins.serial ? `${name} #${ins.serial}` : name };
 }
+const INSIGHT_KINDS = ['token_buy', 'nft_sale', 'nft_buy'];
+const isInsight = (ins) => INSIGHT_KINDS.includes(ins?.kind);
 function insightIcon(ins) {
   if (ins?.kind === 'token_buy') { const coin = element('span', { class: 'history-icon', 'aria-hidden': 'true' }, element('b', { text: 'N' })); coin.classList.add('coin'); return coin; }
-  const nft = soldNft(ins);
+  const nft = soldNft(ins), bought = ins?.kind === 'nft_buy';
   return withClass(element('span', { class: 'history-icon', 'aria-hidden': 'true' }, nft?.thumbnail ? element('img', { src: nft.thumbnail, alt: '' }) : icon('photo'),
-    element('i', { class: 'history-badge' }, icon('tag'))), 'nft-sold');
+    element('i', { class: 'history-badge' }, icon(bought ? 'outgoing' : 'tag'))), bought ? 'nft-bought' : 'nft-sold');
 }
 function insightTitle(ins) {
   if (ins?.kind === 'token_buy') return 'Bought tokens';
+  if (ins?.kind === 'nft_buy') { const nft = soldNft(ins); return nft ? `Bought ${nft.title}` : 'NFT bought'; }
   const nft = soldNft(ins);
   return nft ? `Sold ${nft.title}` : 'NFT sold';
 }
@@ -764,6 +771,23 @@ function showInsight(txid, height, ins, checked) {
       row('Change back to you', `${micro(ins.change_micro)} NOID`, 'insight-change'),
       explainLine(explainSentence('token_buy', ins)),
       element('p', { class: 'card-note', id: 'insight-not-deposit', text: 'Not a deposit. Your own coin paid the market for the tokens, and the rest came back to you as change.' }),
+      note, details], 'HISTORY');
+    return;
+  }
+  if (ins.kind === 'nft_buy') {
+    // 18 Dec (kit 0112): the buyer's own card, after the phone's checks (HistoryInsights.classifyBuy + the listing's output).
+    const nft = soldNft(ins), what = nft ? nft.title : '';
+    modal('NFT bought', [
+      element('div', { class: 'tx-tile nft-sale-tile', id: 'tx-tile' },
+        nft?.thumbnail ? element('span', { class: 'nft-sale-art', 'aria-hidden': 'true' }, element('img', { src: nft.thumbnail, alt: '' })) : withClass(element('span', { class: 'tx-coin', 'aria-hidden': 'true' }, icon('photo')), 'out'),
+        element('span', {}, element('small', { text: nft ? `You bought ${nft.title} for` : 'You bought an NFT for' }), element('strong', { text: hideBalances ? '••••' : `${micro(ins.total_micro)} NOID` }))),
+      row('Price paid', `${micro(ins.price_micro)} NOID`, 'insight-price'),
+      ins.fee_micro ? row('Network fee', `${micro(ins.fee_micro)} NOID`, 'insight-fee') : '',
+      row('Total from your balance', `−${micro(ins.total_micro)} NOID`, 'insight-total'),
+      explainLine(explainSentence('nft_buy', { ...ins, what })),
+      element('div', { class: 'review-row', id: 'insight-nft' }, element('span', { text: 'NFT' }), element('strong', { text: nft ? nft.title : `#${ins.serial}` })),
+      element('div', { class: 'review-row', id: 'insight-seller' }, element('span', { text: 'Bought from' }), element('span', { class: 'mono', text: whoName(ins.seller) })),
+      element('div', { class: 'review-row', id: 'insight-to' }, element('span', { text: 'NFT went to' }), element('strong', { text: 'This wallet' })),
       note, details], 'HISTORY');
     return;
   }
@@ -1076,7 +1100,7 @@ function compactRow(e) {
     if (o.tag === 'failed') pill = element('span', { class: 'history-tag failed', text: 'Failed' });
   } else if (e.kind === 'explorer') {
     const x = e.x, ins = x.insight, net = explorerNet(x); txid = x.txid;
-    if (ins?.kind === 'token_buy' || ins?.kind === 'nft_sale') { title = insightTitle(ins); art = insightIcon(ins); open = () => showInsight(x.txid, x.height, ins, false); }
+    if (isInsight(ins)) { title = insightTitle(ins); art = insightIcon(ins); open = () => showInsight(x.txid, x.height, ins, false); }
     else { title = net < 0n ? 'Sent' : x.coinbase ? 'Mining reward' : explorerReward(x) ? 'Staking reward' : 'Received'; open = () => showExplorerRow(x); }
     amount = signedNoid(net); amountClass = net > 0n ? ' amount-in' : '';
   } else {
@@ -1088,7 +1112,7 @@ function compactRow(e) {
     open = () => showReceipt(r);
     // 17 Dec: a checked receipt that was a token buy or an NFT sale reads as one.
     const ins = ExplorerHistory.insightFor(r.txid);
-    if (ins?.kind === 'token_buy' || ins?.kind === 'nft_sale') {
+    if (isInsight(ins)) {
       title = insightTitle(ins); art = insightIcon(ins); open = () => showInsight(r.txid, r.height, ins, true);
       if (ins.kind === 'token_buy') { amount = hideBalances ? '••••' : `−${micro(ins.net_micro)} NOID`; amountClass = ''; }
     }
@@ -1107,7 +1131,7 @@ function compactRow(e) {
 /** 17 Dec (iOS 115): a received row under 1 NOID from an unknown sender — explorer-reported, not a reward, not mining,
  *  not this phone's own, and with no kind marked by the explorer. */
 function smallDeposit(e) {
-  if (e.kind !== 'explorer' || e.x.insight?.kind === 'token_buy' || e.x.insight?.kind === 'nft_sale' || e.x.explorer_kind || e.x.coinbase || explorerReward(e.x)) return false;
+  if (e.kind !== 'explorer' || isInsight(e.x.insight) || e.x.explorer_kind || e.x.coinbase || explorerReward(e.x)) return false;
   const net = explorerNet(e.x); if (net == null || net <= 0n || net >= 1000000n || microBig(e.x.spent_micro) !== 0n) return false;
   const who = historyWho(e), known = knownAddresses();
   return who !== (state?.profile?.address || '') && !known.includes(who) && !AddressBook.nameFor?.(who);
