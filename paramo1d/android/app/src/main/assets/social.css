@@ -155,3 +155,47 @@
 .name-art img{width:100%;height:100%;object-fit:cover}
 .name-check .icon{width:16px;height:16px;color:var(--mint,#19a974);vertical-align:-2px}
 .name-card .row-text{display:flex;flex-direction:column;min-width:0}
+/* 18 Dec (iOS layout, owner "Match it now"): compact header, period menu, pinned sections, hiding tab bar. */
+.social-head-row{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+.social-period-wrap{position:relative;flex:0 0 auto}
+.social-period{border:1px solid var(--line,#ccd);background:var(--surface,#fff);color:inherit;border-radius:999px;padding:6px 12px;font-weight:700;font-size:14px;min-height:36px}
+.social-period-menu{position:absolute;right:0;top:42px;z-index:8;display:flex;flex-direction:column;min-width:150px;background:var(--paper,#fff);border:1px solid var(--line,#ccd);border-radius:12px;box-shadow:0 8px 24px rgba(0,0,0,.16);padding:4px}
+.social-period-menu button{border:0;background:none;color:inherit;text-align:left;padding:10px 12px;border-radius:8px;font-size:15px}
+.social-period-menu button.active{font-weight:700;background:var(--soft,#eef5f0)}
+.social-notices{margin:4px 0 0}
+.social-sections{position:sticky;top:0;z-index:5;display:flex;gap:4px;overflow-x:auto;background:var(--paper,#fff);padding:8px 0;margin:6px 0;scrollbar-width:none}
+.social-sections::-webkit-scrollbar{display:none}
+.social-sections button{flex:1 1 0;min-width:0;border:1px solid var(--line,#ccd);background:none;color:inherit;border-radius:999px;padding:6px 4px;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.social-sections button.active{background:var(--ink,#111);color:var(--paper,#fff);border-color:var(--ink,#111)}
+.social-chips{display:flex;gap:6px;flex-wrap:wrap;margin:4px 0 8px}
+.social-chips button{border:1px solid var(--line,#ccd);background:none;color:inherit;border-radius:999px;padding:4px 10px;font-size:13px}
+.social-chips button.active{background:var(--soft,#eef5f0);font-weight:700}
+.mobile-tabs{transition:transform .2s ease}
+body.social-tabs-away .mobile-tabs{transform:translateY(110%)}
+.social-voice{display:block;width:100%;text-align:left;background:none;border:0;color:inherit;padding:8px 0;border-bottom:1px solid var(--line,#e3e8e4)}
+.social-voice-value{margin-left:auto;font-weight:700;font-size:13px}
+.social-voice-head{display:flex;align-items:center;gap:8px}
+.social-lead-who{background:none;border:0;color:inherit;padding:0;text-align:left;font-size:16px}
+.social-lead-number strong{font-size:26px}
+.social-eyebrow-row{display:flex;align-items:center;justify-content:space-between}
+.social-share{display:inline-flex;align-items:center;gap:4px}
+.social-share .icon{width:16px;height:16px}
+.social-new-row,.social-topic{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px;width:100%;text-align:left;background:none;border:0;color:inherit;padding:8px 0;border-bottom:1px solid var(--line,#e3e8e4)}
+.social-new-row small{margin-left:auto}
+.social-trend{margin-left:auto;font-weight:700}
+.social-trend.up{color:var(--green,#19a974)}
+.social-trend.down{color:#d2452f}
+.social-vs-pick{display:flex;align-items:center;gap:6px;margin-bottom:8px}
+.social-vs-pick select{flex:1;min-width:0;font-size:14px;padding:6px}
+.social-vs-row{display:grid;grid-template-columns:56px 1fr 56px;align-items:center;gap:6px;padding:4px 0}
+.social-vs-row .social-vs-label{grid-column:1/-1;text-align:center;margin-top:-2px}
+.social-vs-n{font-variant-numeric:tabular-nums;text-align:center}
+.social-vs-n.win{font-weight:800}
+.social-vs-bars{display:flex;justify-content:center;height:8px}
+.social-vs-bars i{display:block;height:8px;background:var(--mint,#19a974);border-radius:4px 0 0 4px}
+.social-vs-bars i.r{background:#6a7cff;border-radius:0 4px 4px 0}
+.social-hours{display:grid;grid-template-columns:30px repeat(24,1fr);gap:2px;align-items:center}
+.social-hour-label{font-size:9px;overflow:visible;white-space:nowrap}
+.social-hour{aspect-ratio:1;border:0;padding:0;border-radius:2px;background:var(--soft,#eef2ef);min-width:0}
+.social-hour.h1{background:rgba(25,169,116,.3)}.social-hour.h2{background:rgba(25,169,116,.5)}.social-hour.h3{background:rgba(25,169,116,.75)}.social-hour.h4{background:rgba(25,169,116,1)}
+.social-hour.on{outline:2px solid var(--ink,#111)}
