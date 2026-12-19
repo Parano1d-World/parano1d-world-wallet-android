@@ -75,4 +75,13 @@ public class NoidNamesTest {
         assertTrue(NoidNames.pictureMatches(new byte[0], "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"));
         assertFalse(NoidNames.pictureMatches(null, IMG));
     }
+    /** 19 Dec (outage): only the resolver's own JSON 404 means "no one holds this name". */
+    @Test public void onlyAJsonNotFoundMeansUnregistered() {
+        assertTrue(NoidNames.resolverSaysNotFound(404, "{\"ok\":false,\"error\":\"This name is not registered.\",\"available\":true}".getBytes()));
+        assertFalse(NoidNames.resolverSaysNotFound(404, "<!doctype html><title>Not Found</title>".getBytes()));
+        assertFalse(NoidNames.resolverSaysNotFound(404, new byte[0]));
+        assertFalse(NoidNames.resolverSaysNotFound(404, null));
+        assertFalse(NoidNames.resolverSaysNotFound(500, "{}".getBytes()));
+        assertFalse(NoidNames.resolverSaysNotFound(200, "{}".getBytes()));
+    }
 }

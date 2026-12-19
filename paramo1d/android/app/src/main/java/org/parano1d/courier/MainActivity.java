@@ -2696,9 +2696,11 @@ public final class MainActivity extends Activity {
         try {
             http.setInstanceFollowRedirects(false); http.setUseCaches(false); http.setConnectTimeout(8000); http.setReadTimeout(10000);
             int code = http.getResponseCode();
-            if (code != 200) return new Object[] { code, new byte[0] };
             java.io.ByteArrayOutputStream body = new java.io.ByteArrayOutputStream(); byte[] buffer = new byte[8192]; int n;
-            try (java.io.InputStream in = http.getInputStream()) { while ((n = in.read(buffer)) > 0) { body.write(buffer, 0, n); if (body.size() > limit) throw new Exception("too large"); } }
+            // 19 Dec: an error's own body is read too (capped at 64 KB), so a JSON "not registered" can be told from an HTML outage page.
+            java.io.InputStream stream = code == 200 ? http.getInputStream() : http.getErrorStream();
+            int cap = code == 200 ? limit : 64 * 1024;
+            if (stream != null) try (java.io.InputStream in = stream) { while ((n = in.read(buffer)) > 0) { body.write(buffer, 0, n); if (body.size() > cap) { if (code == 200) throw new Exception("too large"); break; } } }
             return new Object[] { code, body.toByteArray() };
         } finally { http.disconnect(); }
     }
@@ -2706,7 +2708,7 @@ public final class MainActivity extends Activity {
         final String unavailable = "Names can't be looked up right now. Try again shortly.";
         Object[] got;
         try { got = nameFetch("https://parano1dworld.com/api/names/" + name, 64 * 1024); } catch (Exception offline) { throw new Exception(unavailable); }
-        if ((int) got[0] == 404) throw new Exception("No one holds this name.");
+        if (NoidNames.resolverSaysNotFound((int) got[0], (byte[]) got[1])) throw new Exception("No one holds this name.");
         if ((int) got[0] != 200) throw new Exception(unavailable);
         JSONObject record;
         try { record = NoidNames.record(new JSONObject(NoidNames.utf8((byte[]) got[1])), name); }

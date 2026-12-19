@@ -111,4 +111,12 @@ final class NoidNames {
         } catch (Exception e) { return false; }
     }
     static String utf8(byte[] b) { return new String(b, StandardCharsets.UTF_8); }
+    /**
+     * 19 Dec (website outage note, iOS 118): a 404 means "no one holds this name" only when the resolver itself answers
+     * in JSON. An HTML error page (a host or quota outage) is "can't be looked up right now", never "not registered".
+     */
+    static boolean resolverSaysNotFound(int code, byte[] body) {
+        if (code != 404 || body == null || body.length == 0) return false;
+        try { new JSONObject(utf8(body).trim()); return true; } catch (Exception notJson) { return false; }
+    }
 }
