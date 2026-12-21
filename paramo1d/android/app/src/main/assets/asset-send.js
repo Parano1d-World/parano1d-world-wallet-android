@@ -110,10 +110,11 @@ const AssetSendUI = (() => {
    *  sending it yourself; the site gets back only the transaction id, or a rejection if the review is closed. */
   async function siteReview(request, site, done) {
     let finished = false;
-    const finish = txid => { if (finished) return; finished = true; done(txid || null); };
+    const finish = (txid, extra) => { if (finished) return; finished = true; done(txid || null, extra); };
     try {
       if (!state?.backup_saved) throw new Error('Save a backup first, then ask the site again.');
       if (request.action === 'lock_token') { await stakeReview(request, site, finish); return; }
+      if (request.action === 'burn_nft') { await burnReview(request, site, finish); return; }
       if (request.recipient === state.profile?.address) throw new Error('That is this wallet’s own address.');
       if (request.action === 'transfer_nft' && lockedNft(request.collection_id, request.serial)) throw new Error('This NFT has a pending transfer and is locked until it settles.');
       if (request.action === 'transfer_token' && typeof assetView === 'function') { // 13 Dec: locked (staked) tokens never go to a site's transfer
@@ -201,6 +202,66 @@ const AssetSendUI = (() => {
       element('label', { class: 'confirm-row', for: 'stake-confirm' }, check, element('span', { id: 'stake-confirm-text', text: `I understand this ${name} can’t be sent or traded until block ${at.toLocaleString('en-US')}.` })),
       timer, approve,
       element('p', { class: 'card-note', text: 'Checked against your phone’s verified chain: exactly this amount, locked at your own address until that block, and nothing else.' })], 'STAKE');
+    const onClose = () => { if ($('modal').open) { $('modal').addEventListener('close', onClose, { once: true }); return; } finish(null); };
+    $('modal').addEventListener('close', onClose, { once: true });
+    tick();
+  }
+
+  /** 20 Dec (handoff-all-1220-parano1d-names-live §5, as iOS 122): the names page asks to burn a Parano1d Name NFT
+   *  this wallet holds. There is no burn button in the app. The phone (WalletLinkHub/SiteRequests) accepts only the
+   *  Parano1d Names collection or a retired names collection; the review shows the website's warning and needs the
+   *  "can't be undone" tick before the screen lock. */
+  const NAMES_COLLECTIONS = ['abf6b83f460d38388ebb04499c82d081aba79f6d6aa97d089eb0ff569449ec23',
+    '9226462e7c871481368f5679458d437514fe67b369ce7f76ab3a2cdec2a5d73c', '212640a5fa1d36102074c4410cbb70017d411ac8337a3fdb06cf84655091849b'];
+  async function burnReview(request, site, finish, renewed) {
+    if (!NAMES_COLLECTIONS.includes(request.collection_id)) throw new Error('Only Parano1d Names NFTs can be burned from a site. Nothing was signed.');
+    if (lockedNft(request.collection_id, request.serial)) throw new Error('This NFT has a pending transfer and is locked until it settles.');
+    const held = typeof assetView === 'function' ? (assetView()?.nfts || []).find(n => n.collection_id === request.collection_id && String(n.serial) === String(request.serial)) : null;
+    if (!held) throw new Error('This wallet doesn’t hold that name NFT. Nothing was signed.');
+    let reviewed = renewed;
+    if (!reviewed) try { reviewed = await native('asset_send_prepare', request); }
+    catch (error) {
+      if (!/refresh holdings|holdings at verified block|update (your )?tokens and nfts/i.test(String(error?.message || ''))) throw error;
+      await native('asset_sync'); reviewed = await native('asset_send_prepare', request);
+    }
+    const media = typeof mediaFor === 'function' ? mediaFor(held.metadata_hash) : null;
+    const name = typeof NoidNameUI !== 'undefined' ? NoidNameUI.normalize(media?.name || '') : null;
+    const what = name ? `@${name}` : `name NFT No. ${request.serial}`;
+    const retired = request.collection_id !== NAMES_COLLECTIONS[0];
+    const fee = reviewed.review?.fee_micronoid;
+    const deadline = Date.now() + (reviewed.expires_in_ms || 60000);
+    const check = element('input', { type: 'checkbox', id: 'burn-confirm' });
+    const timer = element('small', { class: 'card-note' });
+    const approve = element('button', { class: 'primary-button danger-fill', id: 'burn-approve', text: 'Burn it', onclick: () => run(approve, async () => {
+      if (!check.checked) throw new Error('Tick that you understand this can’t be undone.');
+      if (Date.now() > deadline) throw new Error('Review expired. Review again before approving.');
+      const sent = await native('asset_send_approve', { review_hash: reviewed.review_hash, confirmed_burn: true, confirmed_nft: `${request.collection_id}:${request.serial}`, site_request: true, display_amount: `Burn ${what}`, display_fee: fee ? `${micro(fee)} NOID` : '', display_kind: 'burn', site_host: site.host });
+      if (sent.needs_approval) { toast('A new block changed the terms. Nothing was signed. Check the new review.'); await burnReview(request, site, finish, sent); return; }
+      finish(sent.txid, name ? { burn_name: name } : null);
+      $('modal').close();
+      toast(sent.submitted ? `Burned ${what} · confirming. ${site.host} has the transaction id.` : 'Signed and saved. It will be resubmitted unchanged.');
+      refreshPending(true);
+    }, 'Signing…') });
+    approve.disabled = true;
+    check.addEventListener('change', () => { approve.disabled = !check.checked; });
+    const tick = () => { const left = Math.max(0, Math.ceil((deadline - Date.now()) / 1000)); timer.textContent = left ? `Review valid for ${left} s` : 'Review expired. Close and review again.'; if (!left) approve.disabled = true; else if ($('modal').open) setTimeout(tick, 1000); };
+    const art = media?.thumbnail ? element('img', { src: media.thumbnail, alt: '' }) : icon('photo');
+    modal(`Burn ${what}?`, [
+      element('div', { class: 'review-row', id: 'burn-site' }, element('span', { text: 'Requested by' }), element('strong', { text: site.host })),
+      element('p', { class: 'danger burn-warning', id: 'burn-warning', text: name ? `This permanently destroys @${name}. Anyone can register it after this.` : 'This permanently destroys this name NFT. Anyone can register its name after this.' }),
+      element('div', { class: 'tx-tile', id: 'burn-tile' }, element('span', { class: 'nft-sale-art', 'aria-hidden': 'true' }, art),
+        element('span', {}, element('small', { text: retired ? 'Old NOID Names NFT' : 'Parano1d Name' }), element('strong', { id: 'burn-what', text: what }))),
+      element('div', { class: 'review-row' }, element('span', { text: 'NFT' }), element('span', { id: 'burn-serial', text: `No. ${request.serial}` })),
+      element('div', { class: 'review-row' }, element('span', { text: 'Goes to' }), element('strong', { id: 'burn-to', text: 'No one: it’s destroyed' })),
+      element('div', { class: 'review-row' }, element('span', { text: 'Network fee' }), element('span', { text: fee ? `${micro(fee)} NOID` : '—' })),
+      element('p', { class: 'card-note danger', id: 'burn-site-warning', text: /^app:/.test(site.origin || '') ? 'A desktop app asked for this. Its name comes from the app itself and isn’t checked by a browser. Only approve if you opened this app yourself and asked for it just now.'
+        : 'A website asked for this. Only approve if you asked for it on that site yourself, just now. A link someone sent you can show any site’s name.' }),
+      element('details', { class: 'advanced-settings', id: 'burn-technical' }, element('summary', { text: 'Technical details' }),
+        element('div', { class: 'review-row column' }, element('span', { text: 'Collection' }), element('span', { class: 'code', text: request.collection_id })),
+        element('div', { class: 'review-row column' }, element('span', { text: 'Transaction' }), element('span', { class: 'code', text: String(reviewed.review?.txid || '') }))),
+      state?.key_passphrase ? element('p', { class: 'card-note', text: 'You’ll enter your key passphrase to approve.' }) : '',
+      element('label', { class: 'confirm-row', for: 'burn-confirm' }, check, element('span', { id: 'burn-confirm-text', text: 'I understand this can’t be undone.' })),
+      timer, approve], 'BURN');
     const onClose = () => { if ($('modal').open) { $('modal').addEventListener('close', onClose, { once: true }); return; } finish(null); };
     $('modal').addEventListener('close', onClose, { once: true });
     tick();

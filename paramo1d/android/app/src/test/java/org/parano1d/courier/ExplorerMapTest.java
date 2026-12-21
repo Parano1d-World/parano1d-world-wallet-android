@@ -49,4 +49,17 @@ public class ExplorerMapTest {
         assertEquals("12", r.getJSONObject("nft_sale").getString("serial"));
         org.junit.Assert.assertFalse(bad.has("kind") || bad.has("with") || bad.has("nft_sale"));
     }
+
+    /** 19 Dec (kit 0115): the names service's nameTx hint is kept only when it names a valid name. */
+    @Test public void keepsTheNamesHint() throws Exception {
+        JSONObject body = new JSONObject().put("ok", true).put("address", A).put("history", new JSONArray()
+            .put(new JSONObject().put("txid", TX).put("height", 5).put("receivedMicro", "0").put("spentMicro", "0").put("kind", "name_received")
+                .put("nameTx", new JSONObject().put("name", "Rocky").put("serial", 4)))
+            .put(new JSONObject().put("txid", "ef".repeat(32)).put("height", 6).put("receivedMicro", "1").put("spentMicro", "0").put("kind", "name_fee")
+                .put("nameTx", new JSONObject().put("name", "x"))));
+        JSONArray rows = ExplorerMap.fromOwnExplorer(body, A).getJSONObject("activity").getJSONArray("transactions");
+        assertEquals("rocky", rows.getJSONObject(0).getJSONObject("name_tx").getString("name"));
+        assertEquals("4", rows.getJSONObject(0).getJSONObject("name_tx").getString("serial"));
+        org.junit.Assert.assertFalse(rows.getJSONObject(1).has("name_tx"));
+    }
 }

@@ -1201,12 +1201,16 @@ public final class MainActivity extends Activity {
                         // 15 Dec (owner, as iOS 104): nothing leaves the wallet when the tokens stay at this wallet's own
                         // address (a stake, or a plain move to itself; AssetSend checks confirmed_to is the reviewed
                         // recipient), so the "I understand" switch plus the screen lock approve it without the last 4.
-                        if (SiteApproval.needsLast4(siteAsked, sealedKey, request.optString("confirmed_to"), ownerAddress())) {
+                        // 20 Dec (as iOS 122): a site's burn of a name NFT has no recipient to type; the review's "I understand
+                        // this can't be undone" tick (checked again by AssetSend) plus the screen lock approve it.
+                        boolean burn = "burn_nft".equals(AssetSend.waitingAction(request.optString("review_hash")));
+                        if (burn && !siteAsked) throw new Exception("A name can only be burned when a site asks for it. Nothing was signed.");
+                        if (!burn && SiteApproval.needsLast4(siteAsked, sealedKey, request.optString("confirmed_to"), ownerAddress())) {
                             String to = request.optString("confirmed_to"), typed = request.optString("typed_last4").trim();
                             if (!SiteApproval.last4Matches(to, typed)) throw new Exception("Type the last 4 characters of the address it goes to.");
                         }
-                        confirmUser("Send this token or NFT");
-                        if (siteAsked && sealedKey && !passphraseEveryApproval()) confirmPassphrase("Send a transfer a website asked for");
+                        confirmUser(burn ? "Burn this name NFT" : "Send this token or NFT");
+                        if (siteAsked && sealedKey && !passphraseEveryApproval()) confirmPassphrase(burn ? "Burn a name NFT a website asked for" : "Send a transfer a website asked for");
                     }
                     if (op.equals("payment_send") && WatchPolicy.confirmPhoneSends(MainActivity.this) && data.has("pending_review")) {
                         // Optional: approve phone sends on the Wear OS watch before anything is signed.
@@ -2592,6 +2596,10 @@ public final class MainActivity extends Activity {
             if (h.has("kind")) row.put("explorer_kind", h.optString("kind"));
             String key = me + ":" + txid;
             JSONObject insight = INSIGHTS.get(key);
+            // 19 Dec (kit 0115, as iOS 119): names rows (order, refund, fee share, name received) win over every other card,
+            // but only when the money moved the way the kind says. Amounts from the row itself.
+            JSONObject namesCard = NoidNames.historyCard(h.optString("kind"), h.optJSONObject("name_tx"), Long.parseLong(received), Long.parseLong(spent), h.optString("paid_micro", null));
+            if (namesCard != null) insight = namesCard;
             if (insight == null && bodies < 12 && Long.parseLong(received) > 0) {
                 bodies++;
                 try {
@@ -2706,30 +2714,40 @@ public final class MainActivity extends Activity {
     }
     static JSONObject nameLookup(String name, boolean pictures) throws Exception {
         final String unavailable = "Names can't be looked up right now. Try again shortly.";
+        // 20 Dec: the old trust-on-first-use pin (it held the retired NOID Names collection) is dropped once.
+        try { android.content.SharedPreferences old = application.getSharedPreferences("noid-names", android.content.Context.MODE_PRIVATE); if (old.contains("collection-v1")) old.edit().remove("collection-v1").apply(); } catch (Exception noPrefs) { }
         Object[] got;
         try { got = nameFetch("https://parano1dworld.com/api/names/" + name, 64 * 1024); } catch (Exception offline) { throw new Exception(unavailable); }
         if (NoidNames.resolverSaysNotFound((int) got[0], (byte[]) got[1])) throw new Exception("No one holds this name.");
         if ((int) got[0] != 200) throw new Exception(unavailable);
         JSONObject record;
         try { record = NoidNames.record(new JSONObject(NoidNames.utf8((byte[]) got[1])), name); }
-        catch (Exception e) { if ("notfound".equals(e.getMessage())) throw new Exception("No one holds this name."); throw new Exception(unavailable); }
+        catch (Exception e) {
+            if ("notfound".equals(e.getMessage())) throw new Exception("No one holds this name.");
+            // 20 Dec: the collection is pinned in code (NoidNames.OFFICIAL_COLLECTION); retired and unknown ones are refused.
+            if ("collection".equals(e.getMessage())) throw new Exception("This name isn't from the Parano1d Names collection. Nothing was filled in.");
+            throw new Exception(unavailable);
+        }
         if (record == null) throw new Exception(unavailable);
-        android.content.SharedPreferences prefs = application.getSharedPreferences("noid-names", android.content.Context.MODE_PRIVATE);
-        String pinned = prefs.getString("collection-v1", null);
-        if (pinned != null && !pinned.equals(record.getString("collection_id"))) throw new Exception("This name isn't from the NOID Names collection. Nothing was filled in.");
         JSONObject holdings;
         try { holdings = AssetIndex.verifiedHoldings(new java.io.File(application.getFilesDir(), "artifacts"), new java.io.File(application.getFilesDir(), "chain"), record.getString("holder")); }
         catch (Exception noState) { throw new Exception("This phone needs a verified chain before it can check names. Use the address, or try again after it syncs."); }
         if (!NoidNames.held(holdings.optJSONArray("items"), record)) throw new Exception("This name's holder couldn't be confirmed on the chain. Nothing was filled in.");
-        if (pinned == null) prefs.edit().putString("collection-v1", record.getString("collection_id")).apply();
         record.put("height", holdings.optLong("height")).put("checked", true);
-        if (pictures && record.has("image_hash")) try {
-            Object[] art = nameFetch("https://parano1dworld.com/api/names/media/" + record.getString("image_hash"), 4 * 1024 * 1024);
-            if ((int) art[0] == 200 && NoidNames.pictureMatches((byte[]) art[1], record.getString("image_hash"))) {
-                String thumb = AssetIndex.thumbnail((byte[]) art[1], 192);
-                if (!thumb.isEmpty()) record.put("picture", thumb);
+        // 20 Dec (handoff §3): the picture from Parano1d's media server first, then the names service's copy (this
+        // collection's hashes only; the record is already the pinned collection). Shown only if its SHA-256 matches.
+        if (pictures && record.has("image_hash")) {
+            String hash = record.getString("image_hash");
+            for (String url : new String[]{"https://tradedata.parano1d.org/images/" + hash + ".png", "https://parano1dworld.com/api/names/media/" + hash}) {
+                try {
+                    Object[] art = nameFetch(url, 4 * 1024 * 1024);
+                    if ((int) art[0] == 200 && NoidNames.pictureMatches((byte[]) art[1], hash)) {
+                        String thumb = AssetIndex.thumbnail((byte[]) art[1], 192);
+                        if (!thumb.isEmpty()) { record.put("picture", thumb); break; }
+                    }
+                } catch (Exception noPicture) { }
             }
-        } catch (Exception noPicture) { }
+        }
         return record;
     }
     private static JSONObject explorerJson(String url) throws Exception {
@@ -3724,7 +3742,10 @@ public final class MainActivity extends Activity {
                 if (request.optBoolean("enabled")) confirmUser("Allow payment requests from " + WalletLink.host(origin));
                 WalletLinkHub.setPayments(origin, request.optBoolean("enabled")); return view();
             }
-            case "wallet_link_request_done": requireWalletLink(); WalletLinkHub.finishRequest(request.optString("id"), request.optString("txid", null)); return view();
+            case "wallet_link_request_done": requireWalletLink(); WalletLinkHub.finishRequest(request.optString("id"), request.optString("txid", null), request.optString("burn_name", null)); return view();
+            // 19 Dec (owner: "Ask in the moment", as iOS 119): "Allow payment requests from <site>?" Allow and review / Not now.
+            // The payment itself still needs the normal Send review and its screen lock or app code.
+            case "wallet_link_payments_ask": requireWalletLink(); WalletLinkHub.answerPaymentsAsk(request.optString("id"), request.optBoolean("allow")); return view();
             case "wallet_link_cancel": requireWalletLink(); WalletLinkHub.cancel(); return view();
             case "wallet_link_lock_time": requireWalletLink(); WalletLinkHub.setLockSeconds(request.getLong("seconds")); return view(); // 14 Dec: Disconnect sites when locked
             case "wallet_link_disconnect": requireWalletLink(); WalletLinkHub.disconnect(request.optString("sid"), true); return view();

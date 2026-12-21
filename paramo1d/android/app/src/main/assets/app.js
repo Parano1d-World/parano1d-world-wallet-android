@@ -678,6 +678,15 @@ function explainSentence(kind, d = {}) {
     case 'nft_buy': { const what = d.what || 'an NFT'; return hideBalances ? `You bought ${what} from a listing and paid a network fee. The NFT is now in your wallet and the seller was paid.`
       : `You bought ${what} from a listing for ${micro(d.price_micro)} NOID plus a ${micro(d.fee_micro || '0')} NOID network fee. The NFT is now in your wallet and the seller was paid.`; }
     case 'nft_sale': { const what = d.what || 'your NFT'; return hideBalances ? `A buyer bought ${what}. The NFT went to them and the sale price arrived in your wallet.` : `A buyer bought ${what}. The NFT went to them and ${micro(d.change_micro || d.price_micro)} NOID arrived in your wallet.`; }
+    // 19 Dec (kit 0115, as iOS 119): names rows and payments a site or app asked for.
+    case 'name_order': return hideBalances ? `You paid for the Parano1d name @${d.name} and a network fee. Next, the name is made and sent to the address you chose.`
+      : `You paid ${micro(d.total_micro)} NOID for the Parano1d name @${d.name}, network fee included. Next, the name is made and sent to the address you chose.`;
+    case 'name_refund': return hideBalances ? `Your order for @${d.name} was refunded to this wallet.` : `Your order for @${d.name} was refunded: ${micro(d.amount_micro)} NOID came back to this wallet.`;
+    case 'name_fee': return d.party === 'miners' ? 'The miners’ bonus from Parano1d Names fees arrived in this wallet.' : d.party === 'team' ? 'The team’s share of Parano1d Names fees arrived in this wallet.' : 'A share of Parano1d Names fees arrived in this wallet.';
+    case 'name_received': return `Your Parano1d name @${d.name} arrived as Parano1d Names #${d.serial}. Payments to that name now come to this wallet while it holds the NFT.`;
+    case 'name_burned': return d.name ? `You burned @${d.name} at a site’s request. The NFT is destroyed and anyone can register the name again.` : 'You burned a Parano1d Names NFT at a site’s request. The NFT is destroyed and anyone can register its name again.';
+    case 'site_pay': return d.swap ? `${d.host} asked this wallet for ${hiddenOr(d.amount)} NOID for an atomic swap. It waits in the swap’s lock until the other side completes, or comes back to this wallet after the swap’s deadline.`
+      : `${d.host} asked this wallet for a payment, and you approved ${hiddenOr(d.amount)} NOID in your Send review.`;
     case 'stake': return `You locked ${hiddenOr(d.amount)} ${d.name} until block ${Number(d.to || 0).toLocaleString('en-US')}. They stay in your wallet.`;
     case 'combine': return 'You combined your coins into one. Only the network fee left the wallet.';
     case 'mining': return 'A mining reward paid to this wallet.';
@@ -742,15 +751,42 @@ function soldNft(ins) {
   const name = coll?.name || media?.name || 'NFT';
   return { name, serial: ins.serial, thumbnail: media?.thumbnail || '', title: ins.serial ? `${name} #${ins.serial}` : name };
 }
-const INSIGHT_KINDS = ['token_buy', 'nft_sale', 'nft_buy'];
+const NAME_KINDS = ['name_order', 'name_refund', 'name_fee', 'name_received'];
+const INSIGHT_KINDS = ['token_buy', 'nft_sale', 'nft_buy', ...NAME_KINDS];
 const isInsight = (ins) => INSIGHT_KINDS.includes(ins?.kind);
+const isNameKind = (ins) => NAME_KINDS.includes(ins?.kind);
+/** 20 Dec: the one collection whose NFTs are names (NoidNames.OFFICIAL_COLLECTION). */
+const NAMES_COLLECTION = 'abf6b83f460d38388ebb04499c82d081aba79f6d6aa97d089eb0ff569449ec23';
+/** The picture of a name NFT this wallet holds (hash-checked media, artwork setting respected), or ''. */
+function namePicture(serial) {
+  if (!serial || typeof assetView !== 'function') return '';
+  const held = (assetView()?.nfts || []).find(n => n.collection_id === NAMES_COLLECTION && String(n.serial) === String(serial));
+  return held ? (mediaFor(held.metadata_hash)?.thumbnail || '') : '';
+}
+const NAME_FEE_FROM = { miners: 'Miners’ bonus from name fees', team: 'Team share of name fees', koajent: 'Name fees' };
+/** 19 Dec (as iOS 119): a NOID payment a linked site or app asked for, kept on this phone only (WalletLinkHub link_paid). */
+function sitePayFor(txid) {
+  const e = txid && (state?.wallet_link?.paid || []).find(p => p?.txid === txid);
+  return e ? { ...e, swap: e.origin === 'app:no1dswap', host: e.origin === 'app:no1dswap' ? 'No1d Swap' : e.host || 'A site' } : null;
+}
+/** 20 Dec (as iOS 122): a name NFT burned at a site's request (WalletLinkHub link_burns). */
+function nameBurnFor(txid) { return txid ? (state?.wallet_link?.burns || []).find(b => b?.txid === txid) || null : null; }
 function insightIcon(ins) {
+  if (isNameKind(ins)) {
+    const pic = ins.kind === 'name_received' ? namePicture(ins.serial) : '';
+    return withClass(element('span', { class: 'history-icon', 'aria-hidden': 'true' }, pic ? element('img', { src: pic, alt: '' }) : icon('at'),
+      ins.kind === 'name_received' ? '' : element('i', { class: 'history-badge' }, icon(ins.kind === 'name_order' ? 'outgoing' : 'receive'))), 'name-row');
+  }
   if (ins?.kind === 'token_buy') { const coin = element('span', { class: 'history-icon', 'aria-hidden': 'true' }, element('b', { text: 'N' })); coin.classList.add('coin'); return coin; }
   const nft = soldNft(ins), bought = ins?.kind === 'nft_buy';
   return withClass(element('span', { class: 'history-icon', 'aria-hidden': 'true' }, nft?.thumbnail ? element('img', { src: nft.thumbnail, alt: '' }) : icon('photo'),
     element('i', { class: 'history-badge' }, icon(bought ? 'outgoing' : 'tag'))), bought ? 'nft-bought' : 'nft-sold');
 }
 function insightTitle(ins) {
+  if (ins?.kind === 'name_order') return `Name order @${ins.name}`;
+  if (ins?.kind === 'name_refund') return `Name order refund @${ins.name}`;
+  if (ins?.kind === 'name_fee') return NAME_FEE_FROM[ins.party] || 'Name fees';
+  if (ins?.kind === 'name_received') return `@${ins.name} received`;
   if (ins?.kind === 'token_buy') return 'Bought tokens';
   if (ins?.kind === 'nft_buy') { const nft = soldNft(ins); return nft ? `Bought ${nft.title}` : 'NFT bought'; }
   const nft = soldNft(ins);
@@ -763,6 +799,38 @@ function showInsight(txid, height, ins, checked) {
     element('div', { class: 'review-row' }, element('span', { text: 'Block' }), element('span', { text: Number(height || 0).toLocaleString('en-US') })),
     element('div', { class: 'detail', text: txid }), explorerButton(txid), explainButton(txid, () => showInsight(txid, height, ins, checked)));
   const row = (label, value, id) => element('div', { class: 'review-row', ...(id ? { id } : {}) }, element('span', { text: label }), element('strong', { text: hideBalances ? '••••' : value }));
+  const plain = (label, value, id) => element('div', { class: 'review-row', ...(id ? { id } : {}) }, element('span', { text: label }), element('strong', { text: value }));
+  // 19 Dec (kit 0115, as iOS 119): names cards. Amounts from the row itself.
+  if (ins.kind === 'name_order') {
+    modal(`Name order @${ins.name}`, [txTile('sent', micro(ins.total_micro)),
+      plain('Name', `@${ins.name}`, 'insight-name'),
+      ins.paid_micro ? row('Paid', `${micro(ins.paid_micro)} NOID`, 'insight-paid') : '',
+      ins.fee_micro ? row('Network fee', `${micro(ins.fee_micro)} NOID`, 'insight-fee') : '',
+      row('Total', `${micro(ins.total_micro)} NOID`, 'insight-total'),
+      explainLine(explainSentence('name_order', ins)),
+      element('p', { class: 'card-note', id: 'insight-next', text: 'Next: the name is made and sent to the address you chose.' }), note, details], 'HISTORY');
+    return;
+  }
+  if (ins.kind === 'name_refund' || ins.kind === 'name_fee') {
+    modal(ins.kind === 'name_refund' ? `Name order refund @${ins.name}` : (NAME_FEE_FROM[ins.party] || 'Name fees'), [txTile('received', micro(ins.amount_micro)),
+      ins.kind === 'name_refund' ? plain('Name', `@${ins.name}`, 'insight-name') : '',
+      row(ins.kind === 'name_refund' ? 'Refunded' : 'Received', `${micro(ins.amount_micro)} NOID`, 'insight-amount'),
+      ins.kind === 'name_fee' ? plain('From', ins.party === 'miners' ? 'Parano1d Names fees · miners’ bonus' : ins.party === 'team' ? 'Parano1d Names fees · team share' : 'Parano1d Names fees', 'insight-from') : '',
+      explainLine(explainSentence(ins.kind, ins)), note, details], 'HISTORY');
+    return;
+  }
+  if (ins.kind === 'name_received') {
+    const pic = namePicture(ins.serial);
+    modal(`@${ins.name} received`, [
+      element('div', { class: 'tx-tile nft-sale-tile', id: 'tx-tile' },
+        element('span', { class: 'nft-sale-art', 'aria-hidden': 'true' }, pic ? element('img', { src: pic, alt: '' }) : icon('at')),
+        element('span', {}, element('small', { text: 'Your Parano1d name' }), element('strong', { text: `@${ins.name}` }))),
+      plain('Name', `@${ins.name}`, 'insight-name'),
+      plain('NFT', `Parano1d Names #${ins.serial}`, 'insight-nft'),
+      plain('Points to', 'This wallet, while it holds the NFT', 'insight-points'),
+      explainLine(explainSentence('name_received', ins)), note, details], 'HISTORY');
+    return;
+  }
   if (ins.kind === 'token_buy') {
     modal('Bought tokens', [
       element('div', { class: 'tx-tile', id: 'tx-tile' }, withClass(element('span', { class: 'tx-coin', 'aria-hidden': 'true' }, element('b', { text: 'N' }), element('i', {}, icon('outgoing'))), 'out'),
@@ -817,6 +885,34 @@ function showExplorerRow(x) {
     element('details', { class: 'advanced-settings' }, element('summary', { text: 'Details' }),
       element('div', { class: 'review-row' }, element('span', { text: 'Block' }), element('span', { text: Number(x.height || 0).toLocaleString('en-US') })),
       element('div', { class: 'detail', text: x.txid }), explorerButton(x.txid), explainButton(x.txid, () => showExplorerRow(x)))], 'HISTORY');
+}
+/** 19 Dec (as iOS 119): "Paid <site>" — a NOID payment a linked site or app asked for and this phone sent. */
+function showSitePay(pay, txid, amount, fee, height) {
+  const row = (label, value, id) => element('div', { class: 'review-row', id }, element('span', { text: label }), element('strong', { text: hideBalances ? '••••' : value }));
+  modal(pay.swap ? 'No1d Swap · NOID locked for a swap' : `Paid ${pay.host}`, [txTile('sent', amount),
+    amount ? row('Paid', `${amount} NOID`, 'sitepay-paid') : '',
+    fee ? row('Network fee', `${fee} NOID`, 'sitepay-fee') : '',
+    element('div', { class: 'review-row', id: 'sitepay-asked' }, element('span', { text: 'Asked by' }), element('strong', { text: pay.host })),
+    pay.swap ? element('p', { class: 'card-note', id: 'sitepay-swap', text: 'Atomic swap with another person: no middleman holds the NOID.' }) : '',
+    pay.app ? element('p', { class: 'card-note orange', id: 'sitepay-app', text: 'A desktop app names itself; this wallet can’t check that name.' }) : '',
+    explainLine(explainSentence('site_pay', { host: pay.host, amount, swap: pay.swap })),
+    element('p', { class: 'card-note', text: 'Which site asked is kept on this phone only.' }),
+    element('details', { class: 'advanced-settings' }, element('summary', { text: 'Details' }),
+      height ? element('div', { class: 'review-row' }, element('span', { text: 'Block' }), element('span', { text: Number(height).toLocaleString('en-US') })) : '',
+      element('div', { class: 'detail', text: txid }), explorerButton(txid), explainButton(txid, () => showSitePay(pay, txid, amount, fee, height)))], 'HISTORY');
+}
+/** 20 Dec (as iOS 122): "Burned @name" — a name NFT burned at a site's request. */
+function showNameBurn(burn, txid, fee, height) {
+  modal(burn.name ? `Burned @${burn.name}` : 'Burned a name NFT', [
+    element('div', { class: 'tx-tile', id: 'tx-tile' }, withClass(element('span', { class: 'tx-coin', 'aria-hidden': 'true' }, icon('flame')), 'out'),
+      element('span', {}, element('small', { text: 'Destroyed' }), element('strong', { text: burn.name ? `@${burn.name}` : `Name NFT No. ${burn.serial}` }))),
+    element('div', { class: 'review-row', id: 'burn-card-nft' }, element('span', { text: 'NFT' }), element('strong', { text: `${burn.collection_id === NAMES_COLLECTION ? 'Parano1d Names' : 'Old NOID Names'} #${burn.serial}` })),
+    fee ? element('div', { class: 'review-row', id: 'burn-card-fee' }, element('span', { text: 'Network fee' }), element('strong', { text: hideBalances ? '••••' : `${fee} NOID` })) : '',
+    element('div', { class: 'review-row', id: 'burn-card-asked' }, element('span', { text: 'Asked by' }), element('strong', { text: burn.host || 'A site' })),
+    explainLine(explainSentence('name_burned', burn)),
+    element('details', { class: 'advanced-settings' }, element('summary', { text: 'Details' }),
+      height ? element('div', { class: 'review-row' }, element('span', { text: 'Block' }), element('span', { text: Number(height).toLocaleString('en-US') })) : '',
+      element('div', { class: 'detail', text: txid }), explorerButton(txid), explainButton(txid, () => showNameBurn(burn, txid, fee, height)))], 'HISTORY');
 }
 function explorerReward(x) { return (state?.staking_rewards || []).includes(x.txid) || x.insight?.from === FUND_ADDRESS || x.with === FUND_ADDRESS; }
 /** iOS 229 history order: one sort key per row (indexed rows by block, this phone's own rows by when they were signed,
@@ -1063,7 +1159,7 @@ const HISTORY_FILTERS = [['all', 'All'], ['sent', 'Sent'], ['received', 'Receive
 function historyGroup(e) {
   if (e.kind === 'stake') return 'stakes';
   if (e.kind === 'send') return 'sent';
-  if (e.kind === 'explorer') { if (e.x.insight?.kind === 'token_buy') return 'swaps'; const n = explorerNet(e.x); return n != null && n < 0n ? 'sent' : 'received'; }
+  if (e.kind === 'explorer') { if (e.x.insight?.kind === 'token_buy') return 'swaps'; if (e.x.insight?.kind === 'name_order') return 'sent'; if (isNameKind(e.x.insight)) return 'received'; const n = explorerNet(e.x); return n != null && n < 0n ? 'sent' : 'received'; }
   if (ExplorerHistory.insightFor(e.r.txid)?.kind === 'token_buy') return 'swaps';
   const mine = (state?.prepared_payments || []).some(p => p.txid === e.r.txid);
   return mine || e.r.direction === 'sent' ? 'sent' : 'received';
@@ -1098,11 +1194,18 @@ function compactRow(e) {
     amount = hideBalances ? '••••' : `−${e.p.amount} NOID`; open = () => e.p.txid && showPaymentStatus(e.p, o);
     if (o.tag === 'pending') pill = element('span', { class: 'history-tag pending', text: 'Pending' });
     if (o.tag === 'failed') pill = element('span', { class: 'history-tag failed', text: 'Failed' });
+    const pay = sitePayFor(e.p.txid);
+    if (pay) { title = pay.swap ? 'No1d Swap · NOID locked for a swap' : `Paid ${pay.host}`; if (pay.swap) iconName = 'swap'; if (o.tag !== 'failed') open = () => showSitePay(pay, e.p.txid, e.p.amount, e.p.fee, null); }
   } else if (e.kind === 'explorer') {
     const x = e.x, ins = x.insight, net = explorerNet(x); txid = x.txid;
+    const pay = !isNameKind(ins) && net != null && net < 0n ? sitePayFor(x.txid) : null, burn = !isInsight(ins) ? nameBurnFor(x.txid) : null;
     if (isInsight(ins)) { title = insightTitle(ins); art = insightIcon(ins); open = () => showInsight(x.txid, x.height, ins, false); }
+    else if (burn) { title = burn.name ? `Burned @${burn.name}` : 'Burned a name NFT'; iconName = 'flame'; open = () => showNameBurn(burn, x.txid, net != null && net < 0n ? micro((-net).toString()) : '', x.height); }
+    else if (pay) { title = pay.swap ? 'No1d Swap · NOID locked for a swap' : `Paid ${pay.host}`; if (pay.swap) iconName = 'swap'; open = () => showSitePay(pay, x.txid, micro((-net).toString()), '', x.height); }
     else { title = net < 0n ? 'Sent' : x.coinbase ? 'Mining reward' : explorerReward(x) ? 'Staking reward' : 'Received'; open = () => showExplorerRow(x); }
     amount = signedNoid(net); amountClass = net > 0n ? ' amount-in' : '';
+    // 19 Dec (as iOS 119): a name that arrived shows its serial on the right, not an amount.
+    if (ins?.kind === 'name_received') { amount = `#${ins.serial}`; amountClass = ''; }
   } else {
     const r = e.r; txid = r.txid;
     const amt = r.amount || (state.prepared_payments || []).find(p => p.txid === r.txid)?.amount;
@@ -1115,6 +1218,12 @@ function compactRow(e) {
     if (isInsight(ins)) {
       title = insightTitle(ins); art = insightIcon(ins); open = () => showInsight(r.txid, r.height, ins, true);
       if (ins.kind === 'token_buy') { amount = hideBalances ? '••••' : `−${micro(ins.net_micro)} NOID`; amountClass = ''; }
+      if (ins.kind === 'name_received') { amount = `#${ins.serial}`; amountClass = ''; }
+    } else if (group === 'sent' && sitePayFor(r.txid)) {
+      // 19 Dec: money coming in is never labelled as a site payment.
+      const pay = sitePayFor(r.txid), fee = (state.prepared_payments || []).find(p => p.txid === r.txid)?.fee;
+      title = pay.swap ? 'No1d Swap · NOID locked for a swap' : `Paid ${pay.host}`; if (pay.swap) iconName = 'swap';
+      open = () => showSitePay(pay, r.txid, amt, fee, r.height);
     }
   }
   // 17 Dec (owner): the row line is "time · who": a name when known, otherwise a short address; never the transaction ID.
@@ -2771,10 +2880,12 @@ function tapPayAfterApproval() {
   status.replaceChildren(icon('nearby'), document.createTextNode(tap.status || ''));
   if (tap.delivered) { tapView = null; native('tap_stop').catch(() => { }); }
 }
-/** 18 Dec (NOID Names, as iOS 116): send to a typed @name. The website's resolver is only a pointer; the phone fills in
+/** 18 Dec (Parano1d Names, called NOID Names until 20 Dec; as iOS 116/122): send to a typed @name. The website's resolver is only a pointer; the phone fills in
  *  the address only after its own verified State shows the holder holding that name's NFT. Never sells names. */
 var NoidNameUI = (() => {
-  const VERIFIED = 'names.verified.v1', PAID = 'names.paid.v1';
+  // 20 Dec (Parano1d Names, new collection): names checked in the retired NOID Names collection are forgotten once.
+  const VERIFIED = 'names.verified.v2', PAID = 'names.paid.v2';
+  try { localStorage.removeItem('names.verified.v1'); localStorage.removeItem('names.paid.v1'); } catch { }
   const read = (k) => { try { const v = JSON.parse(localStorage.getItem(k) || '{}'); return v && typeof v === 'object' ? v : {}; } catch { return {}; } };
   const write = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { } };
   let lastUsed = null;

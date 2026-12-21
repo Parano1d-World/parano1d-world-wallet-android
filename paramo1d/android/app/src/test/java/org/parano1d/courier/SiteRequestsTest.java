@@ -60,4 +60,23 @@ public class SiteRequestsTest {
         assertNull(SiteRequests.cleanNoid("transfer_noid"));
         assertNull("not a token transfer", SiteRequests.clean(new JSONObject().put("action", "transfer_noid").put("recipient", to).put("amount_micronoid", "5")));
     }
+
+    /** 20 Dec (as iOS 122): a site may ask to burn only a names NFT, exactly {action, collection_id, serial}. */
+    @Test public void aBurnIsOnlyForNamesCollections() throws Exception {
+        String names = NoidNames.OFFICIAL_COLLECTION, old = "9226462e7c871481368f5679458d437514fe67b369ce7f76ab3a2cdec2a5d73c";
+        JSONObject ok = SiteRequests.cleanBurn(new JSONObject().put("action", "burn_nft").put("collection_id", names).put("serial", 3));
+        assertEquals("burn_nft", ok.getString("action")); assertEquals("3", ok.getString("serial")); assertEquals(names, ok.getString("collection_id"));
+        assertNotNull(SiteRequests.cleanBurn(new JSONObject().put("action", "burn_nft").put("collection_id", old).put("serial", "12")));
+        assertNull("any other NFT", SiteRequests.cleanBurn(new JSONObject().put("action", "burn_nft").put("collection_id", H).put("serial", 3)));
+        assertNull("upper case is not canonical", SiteRequests.cleanBurn(new JSONObject().put("action", "burn_nft").put("collection_id", names.toUpperCase()).put("serial", 3)));
+        assertNull(SiteRequests.cleanBurn(new JSONObject().put("action", "burn_nft").put("collection_id", names).put("serial", 3).put("recipient", TO)));
+        assertNull(SiteRequests.cleanBurn(new JSONObject().put("action", "burn_nft").put("collection_id", names)));
+        assertNull(SiteRequests.cleanBurn(new JSONObject().put("action", "burn_nft").put("collection_id", names).put("serial", -1)));
+        assertNull(SiteRequests.cleanBurn(new JSONObject().put("action", "transfer_nft").put("collection_id", names).put("serial", 3)));
+        assertNull("a burn is never a transfer", SiteRequests.clean(new JSONObject().put("action", "burn_nft").put("collection_id", names).put("serial", 3)));
+        // The planner request is rebuilt through the same check (AssetSend.request).
+        assertEquals("burn_nft", AssetSend.request(new JSONObject().put("action", "burn_nft").put("collection_id", names).put("serial", "3")).getString("action"));
+        try { AssetSend.request(new JSONObject().put("action", "burn_nft").put("collection_id", H).put("serial", "3")); fail(); }
+        catch (Exception e) { assertTrue(e.getMessage().startsWith("Only a Parano1d Names NFT")); }
+    }
 }

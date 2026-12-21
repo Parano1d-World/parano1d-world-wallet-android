@@ -41,6 +41,9 @@ final class ExplorerMap {
                 row.put("nft_sale", new JSONObject().put("listing_root", sale.getString("listingRoot")).put("collection_id", sale.getString("collectionId"))
                     .put("serial", digits(sale.opt("serial"))).put("metadata_hash", sale.getString("metadataHash")).put("ask_micro", digits(sale.opt("askMicro")))
                     .put("seller", sale.getString("seller")));
+            // 19 Dec (kit 0115): the names service's hint for its own rows (order, refund, fee share, name received).
+            JSONObject names = NoidNames.nameTx(h.optJSONObject("nameTx"));
+            if (names != null) row.put("name_tx", names);
             rows.put(row);
         }
         Object total = body.opt("total");

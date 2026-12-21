@@ -283,9 +283,10 @@ public class WalletLinkHubTest {
     @Test public void noidPaymentsNeedTheirOwnSwitchAnExactShapeAndAMatchingSignedPayment() throws Exception {
         WalletLinkHub.setConnected(SITE, true);
         WalletLinkHub.setTrades(SITE, true);
-        JSONObject off = WalletLinkHub.answer(SITE, "p1w_nativeRequest", noid(B, "12500000"));
-        assertEquals("off by default, whatever the trade switch says", 4200, code(off));
-        assertTrue(off.getJSONObject("error").getString("message").startsWith("Payment requests from this site are switched off"));
+        // 19 Dec (owner: "Ask in the moment"): off by default, whatever the trade switch says; with no saved backup the
+        // wallet answers 4100 before it asks (askingFirstWhenPaymentsAreOff covers the question itself).
+        assertFalse(WalletLinkHub.paymentsAllowed(SITE));
+        assertEquals(4100, code(WalletLinkHub.answer(SITE, "p1w_nativeRequest", noid(B, "12500000"))));
         WalletLinkHub.setPayments(SITE, true);
         assertTrue(WalletLinkHub.paymentsAllowed(SITE)); assertFalse(WalletLinkHub.paymentsAllowed(OTHER));
         assertEquals("a number, not a digits string", -32602, code(WalletLinkHub.answer(SITE, "p1w_nativeRequest", noid(B, 12500000))));
@@ -319,6 +320,79 @@ public class WalletLinkHubTest {
         assertEquals(4001, code(third.get(10, java.util.concurrent.TimeUnit.SECONDS)));
         assertEquals("micro from a review amount", "12500000", WalletLinkHub.micro("12.500000").toString());
         assertNull(WalletLinkHub.micro("12.5000001")); assertNull(WalletLinkHub.micro("-1"));
+    }
+
+    private java.util.concurrent.CompletableFuture<JSONObject> ask(String origin, JSONArray params) {
+        return java.util.concurrent.CompletableFuture.supplyAsync(() -> { try { return WalletLinkHub.answer(origin, "p1w_nativeRequest", params); } catch (Exception e) { throw new RuntimeException(e); } });
+    }
+    private void gone() throws Exception { for (int k = 0; k < 400 && WalletLinkHub.view().has("request"); k++) Thread.sleep(10); }
+
+    /** 19 Dec (handoff-all-1219-names-common-walletpay-history §2, as iOS 119): with payment requests off, ask first. */
+    @Test public void askingFirstWhenPaymentsAreOff() throws Exception {
+        WalletLinkHub.setConnected(SITE, true);
+        data.put("backup_saved_ms", 1L);
+        // Not now: 4200 with the same wording as before, and the switch stays off.
+        java.util.concurrent.CompletableFuture<JSONObject> first = ask(SITE, noid(B, "12500000"));
+        String id = waitFor("request");
+        JSONObject shown = WalletLinkHub.view().getJSONObject("request");
+        assertTrue(shown.getBoolean("ask_payments"));
+        assertEquals("12500000", shown.getJSONObject("request").getString("amount_micronoid"));
+        assertEquals(B, shown.getJSONObject("request").getString("recipient"));
+        WalletLinkHub.finishRequest(id, "ab".repeat(32)); // a payment can't be approved past the question
+        JSONObject no = first.get(10, java.util.concurrent.TimeUnit.SECONDS);
+        assertEquals(4200, code(no));
+        assertEquals(WalletLinkHub.PAYMENTS_OFF, no.getJSONObject("error").getString("message"));
+        assertFalse(WalletLinkHub.paymentsAllowed(SITE));
+        gone();
+        java.util.concurrent.CompletableFuture<JSONObject> second = ask(SITE, noid(B, "12500000"));
+        WalletLinkHub.answerPaymentsAsk(waitFor("request"), false);
+        assertEquals(4200, code(second.get(10, java.util.concurrent.TimeUnit.SECONDS)));
+        assertFalse(WalletLinkHub.paymentsAllowed(SITE));
+        gone();
+        // Allow and review: the switch turns on for this site only and the same request waits for the Send review.
+        java.util.concurrent.CompletableFuture<JSONObject> third = ask(SITE, noid(B, "12500000"));
+        String asked = waitFor("request");
+        WalletLinkHub.answerPaymentsAsk("someone-else", true);
+        assertFalse("another request id changes nothing", WalletLinkHub.paymentsAllowed(SITE));
+        WalletLinkHub.answerPaymentsAsk(asked, true);
+        assertTrue(WalletLinkHub.paymentsAllowed(SITE)); assertFalse(WalletLinkHub.paymentsAllowed(OTHER));
+        assertFalse(WalletLinkHub.view().getJSONObject("request").has("ask_payments"));
+        assertTrue(WalletLinkHub.noidRequestFor(B, new java.math.BigInteger("12500000")));
+        data.put("prepared_payments", new JSONArray().put(new JSONObject().put("txid", "cd".repeat(32)).put("to", B).put("amount", "12.500000")));
+        WalletLinkHub.finishRequest(asked, "cd".repeat(32));
+        assertEquals("cd".repeat(32), third.get(10, java.util.concurrent.TimeUnit.SECONDS).getJSONObject("result").getString("txid"));
+        // Kept on this phone for history: "Paid parano1dworld.com".
+        JSONArray paid = WalletLinkHub.view().getJSONArray("paid");
+        assertEquals(1, paid.length());
+        assertEquals("cd".repeat(32), paid.getJSONObject(0).getString("txid"));
+        assertEquals(SITE, paid.getJSONObject(0).getString("origin"));
+        // The switch can still be turned off; then the next request asks again.
+        WalletLinkHub.setPayments(SITE, false);
+        gone();
+        java.util.concurrent.CompletableFuture<JSONObject> fourth = ask(SITE, noid(B, "1"));
+        String fourthId = waitFor("request");
+        assertTrue(WalletLinkHub.view().getJSONObject("request").getBoolean("ask_payments"));
+        WalletLinkHub.answerPaymentsAsk(fourthId, false);
+        assertEquals(4200, code(fourth.get(10, java.util.concurrent.TimeUnit.SECONDS)));
+    }
+
+    /** 20 Dec (handoff-all-1220-parano1d-names-live §5, as iOS 122): a site may ask to burn only a names NFT. */
+    @Test public void sitesMayBurnOnlyNameNfts() throws Exception {
+        WalletLinkHub.setConnected(SITE, true);
+        JSONArray other = new JSONArray().put(new JSONObject().put("request", new JSONObject().put("action", "burn_nft").put("collection_id", "ab".repeat(32)).put("serial", 3)));
+        assertEquals(-32602, code(WalletLinkHub.answer(SITE, "p1w_nativeRequest", other)));
+        JSONArray name = new JSONArray().put(new JSONObject().put("request", new JSONObject().put("action", "burn_nft").put("collection_id", NoidNames.OFFICIAL_COLLECTION).put("serial", 3)));
+        java.util.concurrent.CompletableFuture<JSONObject> reply = ask(SITE, name);
+        String id = waitFor("request");
+        assertEquals("burn_nft", WalletLinkHub.view().getJSONObject("request").getJSONObject("request").getString("action"));
+        WalletLinkHub.finishRequest(id, "ef".repeat(32), "@Rocky");
+        assertEquals("ef".repeat(32), reply.get(10, java.util.concurrent.TimeUnit.SECONDS).getJSONObject("result").getString("txid"));
+        JSONObject burn = WalletLinkHub.view().getJSONArray("burns").getJSONObject(0);
+        assertEquals("rocky", burn.getString("name"));
+        assertEquals("3", burn.getString("serial"));
+        assertEquals(0, WalletLinkHub.view().getJSONArray("paid").length());
+        // Not connected: asked to connect first, like every native request.
+        assertEquals(4100, code(WalletLinkHub.answer(OTHER, "p1w_nativeRequest", name)));
     }
 
     @Test public void transferRejectionsEndTheLinkToo() throws Exception {

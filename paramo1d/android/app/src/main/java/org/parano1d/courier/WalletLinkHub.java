@@ -211,6 +211,26 @@ final class WalletLinkHub {
         return false;
     }
 
+    static final int MAX_REMEMBERED = 300;
+    /** Records a sent site payment (`link_paid`) or a site-asked name burn (`link_burns`), newest last, at most 300 each. */
+    static void remember(JSONObject asked, String txid, String origin, String burnName) throws Exception {
+        String action = asked.optString("action");
+        String key = "transfer_noid".equals(action) ? "link_paid" : "burn_nft".equals(action) ? "link_burns" : null;
+        if (key == null) return;
+        JSONObject entry = new JSONObject().put("txid", txid).put("origin", origin).put("host", WalletLink.host(origin)).put("app", WalletLink.isApp(origin));
+        if (key.equals("link_burns")) {
+            entry.put("collection_id", asked.getString("collection_id")).put("serial", asked.getString("serial"));
+            String name = NoidNames.normalize(burnName);
+            if (name != null) entry.put("name", name);
+        }
+        JSONArray old = host.data().optJSONArray(key), next = new JSONArray();
+        int start = old == null ? 0 : Math.max(0, old.length() - (MAX_REMEMBERED - 1));
+        for (int i = start; old != null && i < old.length(); i++) if (!txid.equals(old.optJSONObject(i) == null ? "" : old.optJSONObject(i).optString("txid"))) next.put(old.get(i));
+        next.put(entry);
+        host.data().put(key, next);
+        host.save();
+    }
+
     /** For the page: links, the offer waiting for Link, an address request waiting for an answer, and a notice. */
     static synchronized JSONObject view() throws Exception {
         JSONObject v = new JSONObject();
@@ -224,6 +244,10 @@ final class WalletLinkHub {
                 .put("payments", paymentsAllowed(s.getString("origin"))).put("app", WalletLink.isApp(s.getString("origin"))));
         }
         v.put("links", list);
+        if (host != null && host.data() != null) {
+            v.put("paid", host.data().optJSONArray("link_paid") == null ? new JSONArray() : host.data().getJSONArray("link_paid"));
+            v.put("burns", host.data().optJSONArray("link_burns") == null ? new JSONArray() : host.data().getJSONArray("link_burns"));
+        }
         v.put("lock_seconds", lockSeconds());
         if (offer != null) {
             JSONArray warnings = new JSONArray(); for (String w : WalletLink.warnings(offer.origin)) warnings.put(w);
@@ -332,7 +356,7 @@ final class WalletLinkHub {
         ask = null;
         if (requestAnswer != null) requestAnswer.complete(null);
         pendingRequest = null;
-        if (target != null) { target.remove("wallet_links"); target.remove("link_connected"); target.remove("link_trades"); target.remove("link_payments"); }
+        if (target != null) { target.remove("wallet_links"); target.remove("link_connected"); target.remove("link_trades"); target.remove("link_payments"); target.remove("link_paid"); target.remove("link_burns"); }
     }
 
     /** After unlock: drop links idle for 24 h, and listen on the rest. */
@@ -594,12 +618,26 @@ final class WalletLinkHub {
                 // 17 Dec (§2): a plain NOID send is not a trade either. Off by default per site or app; the wallet's own
                 // Send review, with the extra checks for a site's request, and one waiting request per site.
                 if ("transfer_noid".equals(SiteRequests.action(lockRaw))) {
-                    if (!paymentsAllowed(origin)) return error(4200, "Payment requests from this site are switched off in this wallet (Settings → Privacy and network → Website sessions).");
                     JSONObject pay = SiteRequests.cleanNoid(lockRaw);
                     if (pay == null) return error(-32602, "This payment request is not one the wallet can check. Nothing was signed.");
                     if (!host.data().has("seed_hex")) return error(4100, "This wallet can't sign. Import a signing wallet first.");
                     if (pay.getString("recipient").equals(host.address())) return error(-32602, "That is this wallet's own address.");
+                    // 19 Dec (owner: "Ask in the moment", as iOS 119): with payment requests off for this site, the wallet
+                    // asks first ("Allow payment requests from <site>?"); Not now answers 4200 as before.
+                    if (!paymentsAllowed(origin)) {
+                        if (host.data().optLong("backup_saved_ms") <= 0) return error(4100, "Save a backup in this wallet first, then ask again.");
+                        return waitForApproval(origin, pay, true);
+                    }
                     return waitForApproval(origin, pay);
+                }
+                // 20 Dec (handoff-all-1220-parano1d-names-live §5, as iOS 122): the names page asks to burn a name NFT.
+                // Only the Parano1d Names collection or a retired names collection; the review shows the warning and needs
+                // the "can't be undone" tick. There is no burn button in the app itself.
+                if ("burn_nft".equals(SiteRequests.action(lockRaw))) {
+                    JSONObject burn = SiteRequests.cleanBurn(lockRaw);
+                    if (burn == null) return error(-32602, "Only Parano1d Names NFTs can be burned from a site. Nothing was signed.");
+                    if (!host.data().has("seed_hex")) return error(4100, "This wallet can't sign. Import a signing wallet first.");
+                    return waitForApproval(origin, burn);
                 }
                 if ("lock_token".equals(SiteRequests.action(lockRaw))) {
                     if (!AssetSend.stakingApprovals) return error(4200, "This wallet does not offer staking yet. Nothing was signed.");
@@ -623,15 +661,22 @@ final class WalletLinkHub {
     }
 
     /** The wallet's own transfer review finished: the signed transfer's id, or null when the person didn't approve. */
-    static void finishRequest(String id, String txid) {
+    static void finishRequest(String id, String txid) { finishRequest(id, txid, null); }
+    /** `burnName`: the name the review showed for a burned name NFT (kept for its history card), or null. */
+    static void finishRequest(String id, String txid, String burnName) {
         String origin; boolean end;
         synchronized (WalletLinkHub.class) {
             if (pendingRequest == null || !pendingRequest.optString("id").equals(id) || requestAnswer == null || requestAnswer.isDone()) return;
+            // 19 Dec: a payment still waiting on "Allow payment requests?" can't be approved past it.
+            if (pendingRequest.optBoolean("ask_payments")) { requestAnswer.complete(NOT_NOW); return; }
             boolean sent = txid != null && txid.matches("[0-9a-f]{64}");
             JSONObject asked = pendingRequest.optJSONObject("request");
             if (sent && asked != null && "transfer_noid".equals(asked.optString("action")))
                 try { sent = noidTxMatches(asked, host.data().optJSONArray("prepared_payments"), txid); } catch (Exception unreadable) { sent = false; }
             origin = pendingRequest.optString("origin");
+            // 19/20 Dec (as iOS 119/122): kept on this phone only, for history: which site asked for a payment, and a
+            // name NFT burned at a site's request. Never sent anywhere.
+            if (sent && asked != null) try { remember(asked, txid, origin, burnName); } catch (Exception notSaved) { }
             end = !sent && refusals.refused(origin, System.currentTimeMillis());
             requestAnswer.complete(sent ? txid : null);
         }
@@ -640,20 +685,46 @@ final class WalletLinkHub {
 
     /** The transfer a site is waiting on goes to this address (the review sends it to the stricter approval). */
     /** Shows one site request on the wallet's own review and waits up to 5 minutes for the person's answer. */
-    private static JSONObject waitForApproval(String origin, JSONObject clean) throws Exception {
+    private static JSONObject waitForApproval(String origin, JSONObject clean) throws Exception { return waitForApproval(origin, clean, false); }
+    /** 19 Dec: answered "Not now" to "Allow payment requests from <site>?" (or it went away before Allow). */
+    static final String NOT_NOW = "not-now";
+    static final String PAYMENTS_OFF = "Payment requests from this site are switched off in this wallet (Settings → Privacy and network → Website sessions).";
+    private static JSONObject waitForApproval(String origin, JSONObject clean, boolean askPayments) throws Exception {
         java.util.concurrent.CompletableFuture<String> answer = new java.util.concurrent.CompletableFuture<>();
+        JSONObject mine;
         synchronized (WalletLinkHub.class) {
             if (pendingRequest != null) return error(-32002, waiting(pendingRequest, origin));
             if (ask != null) return error(-32002, waiting(ask, origin));
             pendingRequest = new JSONObject().put("id", Long.toString(System.nanoTime())).put("origin", origin).put("host", WalletLink.host(origin)).put("request", clean);
+            if (askPayments) pendingRequest.put("ask_payments", true).put("app", WalletLink.isApp(origin));
+            mine = pendingRequest;
             requestAnswer = answer;
         }
         host.changed();
         String txid;
         try { txid = answer.get(5, TimeUnit.MINUTES); } catch (Exception timedOut) { txid = null; }
-        synchronized (WalletLinkHub.class) { if (requestAnswer == answer) { pendingRequest = null; requestAnswer = null; } }
+        boolean stillAsking;
+        synchronized (WalletLinkHub.class) { stillAsking = mine.optBoolean("ask_payments"); if (requestAnswer == answer) { pendingRequest = null; requestAnswer = null; } }
         host.changed();
+        if (NOT_NOW.equals(txid) || (txid == null && stillAsking)) return error(4200, PAYMENTS_OFF);
         return txid != null && txid.matches("[0-9a-f]{64}") ? new JSONObject().put("result", new JSONObject().put("txid", txid)) : error(4001, "You rejected the request.");
+    }
+    /**
+     * 19 Dec (as iOS 119): the answer to "Allow payment requests from <site>?". Allow and review turns the site's switch
+     * on and keeps the request waiting for the normal Send review; Not now answers 4200 and the switch stays off.
+     */
+    static void answerPaymentsAsk(String id, boolean allow) throws Exception {
+        String origin;
+        synchronized (WalletLinkHub.class) {
+            if (pendingRequest == null || !pendingRequest.optString("id").equals(id) || !pendingRequest.optBoolean("ask_payments") || requestAnswer == null || requestAnswer.isDone()) return;
+            if (!allow) { requestAnswer.complete(NOT_NOW); return; }
+            origin = pendingRequest.optString("origin");
+            pendingRequest.remove("ask_payments");
+            dropPayments(origin);
+            host.data().getJSONArray("link_payments").put(origin);
+            host.save();
+        }
+        host.changed();
     }
 
     static synchronized boolean requestFor(String recipient) {

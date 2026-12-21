@@ -97,16 +97,42 @@
   }
 
   /** A linked site asked for a token or NFT transfer: the wallet's own review, then the site gets the txid (or a no). */
+  const requestKey = r => `${r.id}${r.ask_payments ? ':ask' : ''}`;
+  /** 19 Dec (owner: "Ask in the moment", as iOS 119): with payment requests off for this site, ask before the review.
+   *  Allow and review turns the switch on (the review follows on the next update); Not now, or closing, answers no. */
+  function showPaymentsAsk(r) {
+    const amount = /^[0-9]{1,20}$/.test(String(r.request?.amount_micronoid || '')) ? formatMicronoid(BigInt(r.request.amount_micronoid)) : '';
+    let answered = false;
+    const answer = (allow, button) => run(button, async () => {
+      answered = true;
+      $('modal').close(); // first, so the Send review that follows an Allow isn't closed by this sheet
+      state = await native('wallet_link_payments_ask', { id: r.id, allow });
+      render(); draw(); // after Allow, the same request comes back without the question: the Send review opens
+    });
+    const allow = element('button', { class: 'primary-button', id: 'wl-pay-allow', text: 'Allow and review', onclick: () => answer(true, allow) });
+    const no = element('button', { class: 'outline-button', id: 'wl-pay-not-now', text: 'Not now', onclick: () => answer(false, no) });
+    modal(`Allow payment requests from ${r.host}?`, [
+      element('p', { id: 'wl-pay-ask-note', text: 'This site asked this wallet for a NOID payment, and payment requests from it are off. Allow them to see the payment in your Send review. Nothing is sent until you approve it there.' }),
+      element('div', { class: 'review-row', id: 'wl-pay-amount' }, element('span', { text: 'Amount' }), element('strong', { text: hideBalances || !amount ? (amount ? '••••' : '—') : `${amount} NOID` })),
+      element('div', { class: 'review-row column', id: 'wl-pay-to' }, element('span', { text: 'To' }), element('span', { class: 'addr' }, highlightedAddress(String(r.request?.recipient || '')))),
+      r.app ? element('p', { class: 'card-note orange', id: 'wl-pay-app', text: 'A desktop app names itself; this wallet can’t check that name.' }) : '',
+      allow, no,
+      element('p', { class: 'card-note', text: 'You can turn payment requests off again in Settings › Website sessions.' })], 'WALLET LINK');
+    const onClose = () => { if ($('modal').open) { $('modal').addEventListener('close', onClose, { once: true }); return; } if (!answered) native('wallet_link_payments_ask', { id: r.id, allow: false }).catch(() => { }); };
+    $('modal').addEventListener('close', onClose, { once: true });
+  }
+
   function showRequest(r) {
-    shownRequest = r.id;
+    shownRequest = requestKey(r);
+    if (r.ask_payments) { showPaymentsAsk(r); return; }
     // 17 Dec (§2): a plain NOID payment goes through the wallet's own Send review.
     if (r.request?.action === 'transfer_noid' && typeof siteNoidReview === 'function') {
       siteNoidReview(r.request, { host: r.host, origin: r.origin }, txid => { native('wallet_link_request_done', { id: r.id, ...(txid ? { txid } : {}) }).catch(() => { }); });
       return;
     }
     if (typeof AssetSendUI === 'undefined' || !AssetSendUI.siteReview) { native('wallet_link_request_done', { id: r.id }).catch(() => { }); return; }
-    AssetSendUI.siteReview(r.request, { host: r.host, origin: r.origin }, txid => {
-      native('wallet_link_request_done', { id: r.id, ...(txid ? { txid } : {}) }).catch(() => { });
+    AssetSendUI.siteReview(r.request, { host: r.host, origin: r.origin }, (txid, extra) => {
+      native('wallet_link_request_done', { id: r.id, ...(txid ? { txid } : {}), ...(txid && extra?.burn_name ? { burn_name: extra.burn_name } : {}) }).catch(() => { });
     });
   }
 
@@ -116,7 +142,7 @@
     if (v.notice) { toast(v.notice); native('wallet_link_notice_clear').catch(() => { }); delete v.notice; }
     if (v.offer && shownOffer !== v.offer.sid) { showOffer(v.offer); return; }
     if (v.ask && shownAsk !== v.ask.id) { showAsk(v.ask); return; }
-    if (v.request && shownRequest !== v.request.id) { showRequest(v.request); return; }
+    if (v.request && shownRequest !== requestKey(v.request)) { showRequest(v.request); return; }
     if (!v.request) shownRequest = '';
     if (!v.ask && shownAsk && $('modal').open && $('modal-eyebrow').textContent === 'WALLET LINK') { shownAsk = ''; $('modal').close(); }
     if (v.back && shownBack !== v.back.sid && !(v.offer || v.ask)) { showBack(v.back); return; }

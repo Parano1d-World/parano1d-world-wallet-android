@@ -57,6 +57,21 @@ final class SiteRequests {
         return new JSONObject().put("action", "transfer_noid").put("recipient", to).put("amount_micronoid", amount);
     }
 
+    /**
+     * 20 Dec (handoff-all-1220-parano1d-names-live §5, as iOS 122): a site asks to burn a name NFT, exactly
+     * {action:"burn_nft", collection_id, serial} and nothing else. Only the Parano1d Names collection or a retired names
+     * collection; any other collection gives null (the wallet has no burn button and never burns other NFTs for a site).
+     */
+    static JSONObject cleanBurn(Object raw) throws Exception {
+        if (!(raw instanceof JSONObject)) return null;
+        JSONObject r = (JSONObject) raw;
+        if (!"burn_nft".equals(r.optString("action", "")) || r.length() != 3) return null;
+        for (Iterator<String> keys = r.keys(); keys.hasNext(); ) if (!java.util.Arrays.asList("action", "collection_id", "serial").contains(keys.next())) return null;
+        Object collection = r.opt("collection_id"), serial = r.opt("serial");
+        if (!h64(collection) || !serial(serial) || !NoidNames.burnable((String) collection)) return null;
+        return new JSONObject().put("action", "burn_nft").put("collection_id", collection).put("serial", digits(serial));
+    }
+
     /** A clean copy of a transfer request, or null if it isn't exactly one of the allowed shapes. */
     static JSONObject clean(Object raw) throws Exception {
         if (!(raw instanceof JSONObject)) return null;

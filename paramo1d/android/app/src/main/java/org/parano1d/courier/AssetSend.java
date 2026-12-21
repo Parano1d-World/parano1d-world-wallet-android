@@ -46,7 +46,14 @@ final class AssetSend {
 
     /** Builds the request the planner accepts (same JSON as iOS: transfer_token / transfer_nft). */
     static JSONObject request(JSONObject ui) throws Exception {
-        String action = ui.getString("action"), recipient = ui.getString("recipient").trim();
+        String action = ui.getString("action");
+        // 20 Dec (as iOS 122): a burn only ever comes from a site's request, and only for a names collection.
+        if (action.equals("burn_nft")) {
+            JSONObject burn = SiteRequests.cleanBurn(new JSONObject().put("action", "burn_nft").put("collection_id", ui.optString("collection_id")).put("serial", ui.optString("serial")));
+            if (burn == null) throw new Exception("Only a Parano1d Names NFT can be burned here. Nothing was signed.");
+            return burn;
+        }
+        String recipient = ui.getString("recipient").trim();
         if (!recipient.matches("o1[0-9a-z]{20,126}")) throw new Exception("Enter a valid NOID address.");
         if (action.equals("transfer_nft")) {
             String collection = ui.getString("collection_id"), serial = ui.getString("serial");
@@ -78,6 +85,12 @@ final class AssetSend {
         return p;
     }
     static synchronized void forget() { waiting = null; }
+    /** 20 Dec: the action of the review waiting for approval ("burn_nft", "transfer_nft", …), or "" when none. */
+    static synchronized String waitingAction(String reviewHash) {
+        JSONObject p = waiting;
+        if (p == null || reviewHash == null || !p.optString("review_hash").equals(reviewHash) || p.optJSONObject("request") == null) return "";
+        return p.optJSONObject("request").optString("action", "");
+    }
 
     /** Plans and reviews. Returns the canonical review; the unsigned plan stays on the phone. */
     static JSONObject prepare(JSONObject data, File artifacts, File chain, File filesDir, JSONObject ui) throws Exception {
@@ -144,7 +157,11 @@ final class AssetSend {
         if (System.currentTimeMillis() > pending.getLong("deadline_ms")) throw new Exception("Review expired. Review again before approving.");
         JSONObject request = pending.getJSONObject("request");
         // The person confirmed the full recipient (and amount) on screen; it must be the reviewed one.
-        if (!request.getString("recipient").equals(ui.optString("confirmed_to"))) throw new Exception("The confirmed address differs from the review. Nothing was signed.");
+        // 20 Dec: a burn has no recipient; the person ticked "I understand this can't be undone" for exactly this NFT.
+        if ("burn_nft".equals(request.optString("action"))) {
+            if (!ui.optBoolean("confirmed_burn") || !(request.getString("collection_id") + ":" + request.getString("serial")).equals(ui.optString("confirmed_nft")))
+                throw new Exception("Tick that you understand this can't be undone. Nothing was signed.");
+        } else if (!request.getString("recipient").equals(ui.optString("confirmed_to"))) throw new Exception("The confirmed address differs from the review. Nothing was signed.");
         JSONObject operation = pending.getJSONObject("operation");
         String approvedHash = pending.getString("review_hash");
         JSONObject lock = pending.optJSONObject("lock");
