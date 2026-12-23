@@ -3,8 +3,9 @@
 // $NOID feed (/api/explorer/social), shown natively.
 // 18 Dec (owner: "Match it now"; handoff-all-1217-social-day-values-and-layout parts 2–3, as iOS 111+): a compact header
 // with a "7D ▾" period menu, one folded notice line, section tabs pinned while scrolling (Overview, Voices, Compare,
-// Posts, Analytics), and the bottom tab bar hiding while scrolling down. Plus Share on X (handoff-all-1218-social-share-on-x):
-// the app only opens X's own post box with editable text; it never posts or sends anything to X itself.
+// Posts, Analytics), and the bottom tab bar hiding while scrolling down. Plus Share (handoff-all-1218-social-share-on-x, and
+// since 20 Dec handoff-all-1220-social-share-card-image): a stats card picture and the text through Android's share sheet;
+// the app never posts or sends anything to X itself.
 // Store rules for posts written by other people: offensive words are masked on the phone too, every post has
 // Report post (email to support) and Hide this account (on this phone, at once), the contact line is on the screen,
 // "Community activity. Not advice.", no price and nothing that links to buying.
@@ -116,16 +117,138 @@ const SocialUI = (() => {
     const body = `Please review this post shown in the Parano1d World Wallet Social screen.\n\nPost: ${link}\nAccount: @${handle}\n\nReason: `;
     return run(null, async () => { await native('report_email', { subject: 'Report post (Social)', body }); toast('Your email app is open. The report is sent only if you send it there.'); });
   }
-  // ---- Share on X (18 Dec): X's own post box, editable there. Never posts, never on sample data. ----
+  // ---- Share (18 Dec text; 20 Dec card, the design notes, owner: "Attach the card
+  // image"): the phone draws a 1200×628 stats card and opens Android's own share sheet with the picture and the text.
+  // The person picks X (or anywhere) and presses Post there; the app never posts or sends anything to X itself.
+  // Facts only, never an address or a name, never on sample data, valid handles only.
   const windowText = () => (WINDOWS.find(w => w[0] === (feed?.window || windowKey)) || WINDOWS.find(w => w[0] === windowKey))[3];
-  function shareUrl(text) {
-    const max = 280 - 24; // the link X adds takes 23 characters plus a space
+  const windowLabel = () => ((WINDOWS.find(w => w[0] === (feed?.window || windowKey)) || WINDOWS.find(w => w[0] === windowKey))[2]).toUpperCase();
+  const SHARE_LINK = 'parano1dworld.com/social';
+  function shareText(text) {
+    const max = 280 - SHARE_LINK.length - 1;
     const fitted = text.length > max ? `${text.slice(0, max - 1)}…` : text;
-    return `https://x.com/intent/post?text=${encodeURIComponent(fitted)}&url=${encodeURIComponent('https://parano1dworld.com/#Social')}`;
+    return `${fitted} ${SHARE_LINK}`;
   }
-  function shareButton(id, label, text, handles = []) {
+  // The old X post-box link, kept for the website's tests and as the fallback when a picture can't be made.
+  function shareUrl(text) {
+    const max = 280 - 24;
+    const fitted = text.length > max ? `${text.slice(0, max - 1)}…` : text;
+    return `https://x.com/intent/post?text=${encodeURIComponent(fitted)}&url=${encodeURIComponent('https://parano1dworld.com/social')}`;
+  }
+  const SC = { bg: '#080C0A', green: '#54E878', gold: '#F5B440', muted: '#96AAA0', white: '#FFFFFF',
+    chips: { likes: '#B07CFF', reposts: '#5AA8FF', replies: '#FF9F43', quotes: '#54E878', posts: '#FF6FB1' } };
+  const SANS = 'PlexSans, system-ui, sans-serif';
+  let logo = null;
+  function loadLogo() {
+    if (logo) return logo;
+    logo = new Promise(res => { const img = new Image(); img.onload = () => res(img); img.onerror = () => res(null); img.src = 'brand.png'; });
+    return logo;
+  }
+  function fit(ctx, text, max) { let t = String(text); while (t.length > 1 && ctx.measureText(t).width > max) t = t.slice(0, -2) + '…'; return t; }
+  function roundRect(ctx, x, y, w, h, r) { ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath(); }
+  function avatar(ctx, x, y, r, v, ring = SC.green) {
+    ctx.save(); ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fillStyle = '#123A22'; ctx.fill();
+    ctx.lineWidth = 5; ctx.strokeStyle = ring; ctx.stroke();
+    ctx.fillStyle = SC.green; ctx.font = `800 ${Math.round(r * 0.9)}px ${SANS}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(String(clean(v?.name || v?.handle || '?')).trim().charAt(0).toUpperCase() || '?', x, y + 2); ctx.restore();
+  }
+  function chipsRow(ctx, x, y, items) {
+    ctx.font = `700 24px ${SANS}`; ctx.textBaseline = 'middle';
+    for (const [k, label] of items) {
+      const w = ctx.measureText(label).width + 36;
+      roundRect(ctx, x, y, w, 46, 23); ctx.lineWidth = 2.5; ctx.strokeStyle = SC.chips[k]; ctx.stroke();
+      ctx.fillStyle = SC.chips[k]; ctx.textAlign = 'left'; ctx.fillText(label, x + 18, y + 24); x += w + 14;
+    }
+  }
+  function sparkline(ctx, x, y, w, h, values) {
+    const vs = (values || []).map(Number).filter(Number.isFinite); if (vs.length < 2) return;
+    const max = Math.max(1, ...vs);
+    ctx.save(); ctx.beginPath();
+    vs.forEach((v, i) => { const px = x + i * w / (vs.length - 1), py = y + h - v / max * h; i ? ctx.lineTo(px, py) : ctx.moveTo(px, py); });
+    ctx.lineWidth = 4; ctx.strokeStyle = SC.chips.posts; ctx.lineJoin = 'round'; ctx.stroke();
+    ctx.fillStyle = SC.muted; ctx.font = `500 20px ${SANS}`; ctx.textAlign = 'right'; ctx.textBaseline = 'top'; ctx.fillText('posts per day', x + w, y + h + 10);
+    ctx.restore();
+  }
+  /** Draws one share card; `c` = { pill, kind: 'voice'|'post'|'vs'|'top3'|'trends', … }. Returns a PNG data URL. */
+  async function drawCard(c) {
+    const W = 1200, H = 628, canvas = document.createElement('canvas'); canvas.width = W; canvas.height = H;
+    const ctx = canvas.getContext('2d');
+    try { await document.fonts?.load?.(`800 64px PlexSans`); } catch { }
+    ctx.fillStyle = SC.bg; ctx.fillRect(0, 0, W, H);
+    for (const [gx, gy, gr, col] of [[120, 60, 520, 'rgba(84,232,120,0.22)'], [600, 330, 560, 'rgba(40,200,190,0.08)']]) {
+      const g = ctx.createRadialGradient(gx, gy, 0, gx, gy, gr); g.addColorStop(0, col); g.addColorStop(1, 'rgba(0,0,0,0)'); ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+    }
+    const img = await loadLogo();
+    if (img) { ctx.save(); roundRect(ctx, 48, 40, 56, 56, 12); ctx.clip(); ctx.drawImage(img, 48, 40, 56, 56); ctx.restore(); }
+    ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+    ctx.fillStyle = SC.white; ctx.font = `800 28px ${SANS}`; ctx.fillText('PARANO1D WORLD', 120, 66);
+    ctx.fillStyle = SC.muted; ctx.font = `500 20px ${SANS}`; ctx.fillText('Social Pulse · $NOID on X', 120, 92);
+    // Gold pill, top right.
+    ctx.font = `800 22px ${SANS}`; const pw = ctx.measureText(c.pill).width + 40;
+    roundRect(ctx, W - 48 - pw, 42, pw, 48, 24); ctx.lineWidth = 2.5; ctx.strokeStyle = SC.gold; ctx.stroke();
+    ctx.fillStyle = SC.gold; ctx.textBaseline = 'middle'; ctx.fillText(c.pill, W - 48 - pw + 20, 67); ctx.textBaseline = 'alphabetic';
+    const who = (v, x, y, maxW) => {
+      ctx.fillStyle = SC.white; ctx.font = `800 64px ${SANS}`; ctx.fillText(fit(ctx, clean(v.name || v.handle), maxW), x, y);
+      ctx.fillStyle = SC.muted; ctx.font = `500 30px ${SANS}`; ctx.fillText(`@${v.handle}`, x, y + 44);
+    };
+    const big = (n, x, y, color = SC.green, size = 96) => { ctx.fillStyle = color; ctx.font = `800 ${size}px ${SANS}`; ctx.fillText(num(n), x, y); return ctx.measureText(num(n)).width; };
+    const chipItems = (v, keys) => keys.map(k => [k, `${num(+v[k] || 0)} ${k}`]);
+    if (c.kind === 'voice' || c.kind === 'trends') {
+      if (c.kind === 'voice') { avatar(ctx, 148, 248, 80, c.v); who(c.v, 260, 238, 560); }
+      else { ctx.fillStyle = SC.white; ctx.font = `800 64px ${SANS}`; ctx.fillText('$NOID on X', 68, 238); ctx.fillStyle = SC.muted; ctx.font = `500 30px ${SANS}`; ctx.fillText(windowText(), 68, 282); }
+      const bw = big(c.number, 68, 420);
+      ctx.fillStyle = SC.muted; ctx.font = `500 28px ${SANS}`; ctx.fillText(c.caption, 68 + bw + 20, 420);
+      chipsRow(ctx, 68, 460, chipItems(c.v, ['likes', 'reposts', 'replies', 'quotes', 'posts']));
+      sparkline(ctx, W - 48 - 280, 120, 280, 90, c.days);
+    } else if (c.kind === 'post') {
+      avatar(ctx, 128, 200, 60, c.v); ctx.fillStyle = SC.white; ctx.font = `800 44px ${SANS}`; ctx.fillText(fit(ctx, clean(c.v.name || c.v.handle), 640), 210, 190);
+      ctx.fillStyle = SC.muted; ctx.font = `500 28px ${SANS}`; ctx.fillText(`@${c.v.handle}`, 210, 228);
+      const quote = String(clean(c.text || '')).replace(/\s+/g, ' ').trim(), cut = quote.length > 120 ? `${(quote.slice(0, 120).match(/^(.{60,}?)\s\S*$/)?.[1] || quote.slice(0, 119)).trimEnd()}…` : quote; // ~120 characters, cut at a word (as iOS 126)
+      ctx.fillStyle = SC.white; ctx.font = `500 30px ${SANS}`;
+      const words = `“${cut}”`.split(' '), lines = []; let line = '';
+      for (const w of words) { const t = line ? `${line} ${w}` : w; if (ctx.measureText(t).width > 1060 && line) { lines.push(line); line = w; } else line = t; }
+      if (line) lines.push(line); lines.slice(0, 3).forEach((l, i) => ctx.fillText(l, 68, 300 + i * 40));
+      const bw = big(c.number, 68, 480, SC.green, 80);
+      ctx.fillStyle = SC.muted; ctx.font = `500 28px ${SANS}`; ctx.fillText('interactions', 68 + bw + 20, 480);
+      chipsRow(ctx, 68, 504, chipItems(c.v, ['likes', 'reposts', 'replies', 'quotes']));
+    } else if (c.kind === 'vs') {
+      const [a, b] = c.pair, ia = influence(a), ib = influence(b);
+      [[a, 300, ia >= ib], [b, 900, ib > ia]].forEach(([v, x, lead]) => {
+        avatar(ctx, x, 230, 80, v, lead ? SC.green : SC.muted);
+        ctx.textAlign = 'center'; ctx.fillStyle = SC.white; ctx.font = `800 40px ${SANS}`; ctx.fillText(fit(ctx, clean(v.name || v.handle), 460), x, 365);
+        ctx.fillStyle = SC.muted; ctx.font = `500 26px ${SANS}`; ctx.fillText(`@${v.handle}`, x, 400);
+        ctx.fillStyle = lead ? SC.green : SC.white; ctx.font = `800 80px ${SANS}`; ctx.fillText(num(influence(v)), x, 495);
+        ctx.fillStyle = SC.muted; ctx.font = `500 24px ${SANS}`; ctx.fillText('influence', x, 530); ctx.textAlign = 'left';
+      });
+      ctx.textAlign = 'center'; ctx.fillStyle = SC.muted; ctx.font = `800 48px ${SANS}`; ctx.fillText('vs', 600, 250); ctx.textAlign = 'left';
+    } else if (c.kind === 'top3') {
+      const medals = ['#F5B440', '#C9D3DC', '#CD7F32'];
+      c.list.forEach((v, i) => {
+        const y = 200 + i * 118;
+        ctx.beginPath(); ctx.arc(96, y, 30, 0, Math.PI * 2); ctx.fillStyle = medals[i]; ctx.fill();
+        ctx.fillStyle = SC.bg; ctx.font = `800 32px ${SANS}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(String(i + 1), 96, y + 2);
+        avatar(ctx, 190, y, 44, v); ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+        ctx.fillStyle = SC.white; ctx.font = `800 40px ${SANS}`; ctx.fillText(fit(ctx, clean(v.name || v.handle), 560), 256, y - 4);
+        ctx.fillStyle = SC.muted; ctx.font = `500 26px ${SANS}`; ctx.fillText(`@${v.handle}`, 256, y + 30);
+        ctx.textAlign = 'right'; ctx.fillStyle = i ? SC.white : SC.green; ctx.font = `800 52px ${SANS}`; ctx.fillText(num(influence(v)), W - 68, y + 16); ctx.textAlign = 'left';
+      });
+    }
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillStyle = SC.green; ctx.font = `700 24px ${SANS}`; ctx.textAlign = 'left'; ctx.fillText(SHARE_LINK, 48, H - 30);
+    ctx.fillStyle = SC.muted; ctx.font = `500 22px ${SANS}`; ctx.textAlign = 'right'; ctx.fillText('Public X data · not financial advice', W - 48, H - 30);
+    return canvas.toDataURL('image/png');
+  }
+  async function share(text, card) {
+    const message = shareText(text);
+    let png = '';
+    try { png = card ? await drawCard(card) : ''; } catch { png = ''; }
+    if (/^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(png)) await native('social_share_image', { text: message, png_base64: png.slice(22) });
+    else await native('share', { text: message });
+  }
+  function shareButton(id, label, text, handles = [], card = null) {
     if (!feed || feed.sample || handles.some(h => !HANDLE.test(String(h || '')))) return '';
-    return element('button', { class: 'text-button social-share', id, type: 'button', 'aria-label': `${label} on X`, onclick: () => openLink(shareUrl(text)) }, icon('share'), label);
+    const button = element('button', { class: 'text-button social-share', id, type: 'button', 'aria-label': `${label}: picture and text`, onclick: () => run(button, () => share(text, card)) }, icon('share'), label);
+    return button;
   }
   function postCard(handle, name, post) {
     return element('article', { class: 'card social-post' },
@@ -201,7 +324,8 @@ const SocialUI = (() => {
       ...posts.map(p => postCard(v.handle, v.name, p)),
       element('div', { class: 'social-actions' },
         element('button', { class: 'outline-button', id: 'social-profile-x', text: 'Open on X ↗', onclick: () => openLink(xLink(v.handle)) }),
-        shareButton('social-share-rank', 'Share rank', `@${v.handle} is #${i + 1} of ${list.length} $NOID voices on X in ${windowText()}. Ranked on Parano1d World.`, [v.handle]),
+        shareButton('social-share-rank', 'Share rank', `@${v.handle} is #${i + 1} of ${list.length} $NOID voices on X in ${windowText()}. Ranked on Parano1d World.`, [v.handle],
+          { kind: 'voice', pill: `#${i + 1} OF ${list.length} · ${windowLabel()}`, v, number: influence(v), caption: `influence · ${(influence(v) / (list.reduce((s, x) => s + influence(x), 0) || 1) * 100).toFixed(1)}% of all $NOID talk`, days: v.days || feed?.daily?.posts }),
         element('button', { class: 'text-button', text: 'Hide this account', onclick: () => { hide(v.handle); toast(`@${v.handle} is hidden on this phone.`); $('modal').close(); draw(); } })))], 'SOCIAL');
   }
   function voiceRow(v, i, k) {
@@ -230,13 +354,15 @@ const SocialUI = (() => {
           element('strong', { text: clean(lead.name || lead.handle) }), element('span', { class: 'muted', text: ` @${lead.handle}` })),
         element('p', { class: 'social-lead-number' }, element('strong', { text: num(influence(lead)) }), element('span', { class: 'muted', text: ` influence · ${pct}% of all` })),
         element('div', { class: 'social-actions' }, element('button', { class: 'text-button', text: 'Profile', onclick: () => showProfile(lead.handle) }),
-          shareButton('social-share-top-voice', 'Share', `Top $NOID influencer on X in ${windowText()}: @${lead.handle}, ${pct}% of all influence. Ranked on Parano1d World.`, [lead.handle]))));
+          shareButton('social-share-top-voice', 'Share', `Top $NOID influencer on X in ${windowText()}: @${lead.handle}, ${pct}% of all influence. Ranked on Parano1d World.`, [lead.handle],
+            { kind: 'voice', pill: `#1 INFLUENCER · ${windowLabel()}`, v: lead, number: influence(lead), caption: `influence · ${pct}% of all $NOID talk`, days: f.daily?.posts }))));
     }
     const top = (Array.isArray(f.topPosts) ? f.topPosts : []).filter(x => x?.handle && !isHidden(x.handle) && allowed(x));
     if (top.length) {
       const first = top[0], inter = ['likes', 'reposts', 'replies', 'quotes'].reduce((s, k) => s + (+first[k] || 0), 0);
       parts.push(element('div', { class: 'social-eyebrow-row' }, eyebrow('MOST REPOSTED'),
-        shareButton('social-share-top-post', 'Share', `Top $NOID post on X in ${windowText()}: by @${first.handle}, ${num(inter)} interactions. On Parano1d World Social Pulse.`, [first.handle])));
+        shareButton('social-share-top-post', 'Share', `Top $NOID post on X in ${windowText()}: by @${first.handle}, ${num(inter)} interactions. On Parano1d World Social Pulse.`, [first.handle],
+          { kind: 'post', pill: `TOP POST · ${windowLabel()}`, v: first, text: first.text, number: inter })));
       top.slice(0, 3).forEach(post => parts.push(postCard(post.handle, post.name, post)));
     }
     const featured = (Array.isArray(f.featured) ? f.featured : []).filter(a => a?.handle && !isHidden(a.handle));
@@ -259,8 +385,10 @@ const SocialUI = (() => {
     if (!f.sample) {
       const top3 = list.slice(0, 3).filter(v => HANDLE.test(v.handle));
       parts.push(element('div', { class: 'social-actions social-share-row' },
-        shareButton('social-share-trends', 'Share these trends', `$NOID on X in ${windowText()}: ${num(t.posts)} posts, ${num(t.likes)} likes, ${num(t.reposts)} reposts. Social Pulse on Parano1d World.`),
-        top3.length ? shareButton('social-share-top3', 'Share top influencers', `Top $NOID voices on X in ${windowText()}: ${top3.map((v, i) => `${i + 1}. @${v.handle}`).join(' ')}. Ranked on Parano1d World.`) : ''));
+        shareButton('social-share-trends', 'Share these trends', `$NOID on X in ${windowText()}: ${num(t.posts)} posts, ${num(t.likes)} likes, ${num(t.reposts)} reposts. Social Pulse on Parano1d World.`, [],
+          { kind: 'trends', pill: `SOCIAL PULSE · ${windowLabel()}`, v: t, number: t.posts, caption: 'posts', days: f.daily?.posts }),
+        top3.length ? shareButton('social-share-top3', 'Share top influencers', `Top $NOID voices on X in ${windowText()}: ${top3.map((v, i) => `${i + 1}. @${v.handle}`).join(' ')}. Ranked on Parano1d World.`, top3.map(v => v.handle),
+          { kind: 'top3', pill: `TOP ${top3.length} · ${windowLabel()}`, list: top3 }) : ''));
     }
     return parts;
   }
@@ -291,7 +419,8 @@ const SocialUI = (() => {
       element('div', { class: 'social-vs-pick' }, pick('social-cmp-a', cmpA, cmpB, (h) => { cmpA = h; }), element('span', { class: 'social-vs', text: 'vs' }), pick('social-cmp-b', cmpB, cmpA, (h) => { cmpB = h; })),
       row('posts', 'Posts'), row('likes', 'Likes'), row('reposts', 'Reposts'), row('replies', 'Replies'), row('influence', 'Influence'),
       element('div', { class: 'social-actions' }, shareButton('social-share-matchup', 'Share matchup',
-        `$NOID head to head on X in ${windowText()}: @${a.handle} ${num(influence(a))} vs @${b.handle} ${num(influence(b))} influence. On Parano1d World.`, [a.handle, b.handle])))];
+        `$NOID head to head on X in ${windowText()}: @${a.handle} ${num(influence(a))} vs @${b.handle} ${num(influence(b))} influence. On Parano1d World.`, [a.handle, b.handle],
+        { kind: 'vs', pill: `HEAD TO HEAD · ${windowLabel()}`, pair: [a, b] })))];
   }
   function postsSection(f) {
     const pool = postsMode === 'latest' ? f.feed?.latest : (f.feed?.top || f.topPosts);
@@ -378,7 +507,7 @@ const SocialUI = (() => {
     panel.replaceChildren(element('div', { class: 'social-page' }, ...parts));
   }
 
-  return { setup, render, load, clean, isHidden, hide, draw, shareUrl };
+  return { setup, render, load, clean, isHidden, hide, draw, shareUrl, shareText };
 })();
 
 // ---- the optional extra tab ----

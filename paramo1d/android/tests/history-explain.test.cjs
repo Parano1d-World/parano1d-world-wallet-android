@@ -90,7 +90,7 @@ const STRANGER1 = 'o1' + 'k'.repeat(58), STRANGER2 = 'o1' + 'm'.repeat(58), BUYE
     assert.equal(await page.locator('#tx-explain').innerText(), 'A buyer bought your NFT. The NFT went to them and 33.000000 NOID arrived in your wallet.');
     await page.evaluate(() => { $('modal').close(); showHistory(); historyView.shown = 50; renderHistory(); });
     await page.click(`#history-list [data-txid="${COIN}"]`);
-    assert.equal(await page.locator('#tx-explain').innerText(), 'A mining reward paid to this wallet.');
+    assert.equal(await page.locator('#tx-explain').innerText(), 'A block this wallet mined created 0.300000 NOID for it. Nobody sent it: the network pays each block’s miner.');
     await page.evaluate(() => { $('modal').close(); showHistory(); historyView.shown = 50; renderHistory(); });
     await page.click(`#history-list [data-txid="${REWARD}"]`);
     assert.equal(await page.locator('#tx-explain').innerText(), 'A staking reward from the O1 Network Fund.');

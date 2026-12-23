@@ -77,6 +77,21 @@ public class WalletLinkHubTest {
         ready = false;
         for (String m : new String[]{"p1w_accounts", "p1w_requestAccounts", "p1w_balanceState", "p1w_nativeRequest", "p1w_chainId"})
             assertEquals(m, 4100, code(WalletLinkHub.answer(SITE, m, transfer(B))));
+        // 22 Dec (as iOS 132): plain wording, never "release checks".
+        assertEquals("Unlock the Parano1d Wallet app, then try again.", WalletLinkHub.answer(SITE, "p1w_nativeRequest", transfer(B)).getJSONObject("error").getString("message"));
+    }
+
+    /** 22 Dec (handoff-ios-android-1222-walletlink-locked-stake-burn §5): an address question asked again by the same site replaces the first. */
+    @Test public void theSameSiteAskingAgainReplacesItsWaitingQuestion() throws Exception {
+        java.util.concurrent.CompletableFuture<JSONObject> first = java.util.concurrent.CompletableFuture.supplyAsync(() -> { try { return WalletLinkHub.answer(SITE, "p1w_requestAccounts", null); } catch (Exception e) { throw new RuntimeException(e); } });
+        for (int k = 0; k < 400 && !WalletLinkHub.view().has("ask"); k++) Thread.sleep(10);
+        String firstId = WalletLinkHub.view().getJSONObject("ask").getString("id");
+        assertEquals("another site still waits its turn", -32002, code(WalletLinkHub.answer(OTHER, "p1w_requestAccounts", null)));
+        java.util.concurrent.CompletableFuture<JSONObject> second = java.util.concurrent.CompletableFuture.supplyAsync(() -> { try { return WalletLinkHub.answer(SITE, "p1w_requestAccounts", null); } catch (Exception e) { throw new RuntimeException(e); } });
+        assertEquals(4001, code(first.get(10, java.util.concurrent.TimeUnit.SECONDS)));
+        for (int k = 0; k < 400 && (!WalletLinkHub.view().has("ask") || WalletLinkHub.view().getJSONObject("ask").getString("id").equals(firstId)); k++) Thread.sleep(10);
+        WalletLinkHub.answerAsk(WalletLinkHub.view().getJSONObject("ask").getString("id"), true);
+        assertEquals(A, second.get(10, java.util.concurrent.TimeUnit.SECONDS).getJSONArray("result").getString(0));
     }
 
     @Test public void stakeLocksWaitForTheWalletsOwnReviewInTheInternalEdition() throws Exception {
@@ -299,11 +314,17 @@ public class WalletLinkHubTest {
 
         java.util.concurrent.CompletableFuture<JSONObject> reply = java.util.concurrent.CompletableFuture.supplyAsync(() -> { try { return WalletLinkHub.answer(SITE, "p1w_nativeRequest", noid(B, "12500000")); } catch (Exception e) { throw new RuntimeException(e); } });
         String id = waitFor("request");
+        // 22 Dec (as iOS 132): the same site asking again replaces the request nothing has approved yet; that one gets 4001.
+        java.util.concurrent.CompletableFuture<JSONObject> askedAgain = java.util.concurrent.CompletableFuture.supplyAsync(() -> { try { return WalletLinkHub.answer(SITE, "p1w_nativeRequest", noid(B, "12500000")); } catch (Exception e) { throw new RuntimeException(e); } });
+        JSONObject replaced = reply.get(10, java.util.concurrent.TimeUnit.SECONDS);
+        assertEquals(4001, code(replaced));
+        assertEquals("A newer request from this site replaced this one.", replaced.getJSONObject("error").getString("message"));
+        for (int k = 0; k < 400 && WalletLinkHub.view().getJSONObject("request").getString("id").equals(id); k++) Thread.sleep(10);
+        reply = askedAgain; id = WalletLinkHub.view().getJSONObject("request").getString("id");
         assertEquals("transfer_noid", WalletLinkHub.view().getJSONObject("request").getJSONObject("request").getString("action"));
         assertTrue("the payment the site asked for", WalletLinkHub.noidRequestFor(B, new java.math.BigInteger("12500000")));
         assertFalse("another amount is not it", WalletLinkHub.noidRequestFor(B, new java.math.BigInteger("12500001")));
         assertFalse("another recipient is not it", WalletLinkHub.noidRequestFor(A, new java.math.BigInteger("12500000")));
-        assertTrue("one waiting request per site", WalletLinkHub.answer(SITE, "p1w_nativeRequest", noid(B, "1")).getJSONObject("error").getString("message").contains("already waiting"));
         // The site only gets a payment this phone signed to that recipient for exactly that amount.
         data.put("prepared_payments", new JSONArray().put(new JSONObject().put("txid", "ab".repeat(32)).put("to", B).put("amount", "12.500001"))
             .put(new JSONObject().put("txid", "cd".repeat(32)).put("to", B).put("amount", "12.500000")));
@@ -404,7 +425,6 @@ public class WalletLinkHubTest {
             assertTrue("the approval knows a site asked for this recipient", WalletLinkHub.requestFor(B));
             assertFalse(WalletLinkHub.requestFor(A));
             if (i == 0) {
-                assertTrue(WalletLinkHub.answer(SITE, "p1w_nativeRequest", transfer(B)).getJSONObject("error").getString("message").contains("from this site is already waiting"));
                 WalletLinkHub.setConnected(OTHER, true); WalletLinkHub.setTrades(OTHER, true);
                 assertTrue(WalletLinkHub.answer(OTHER, "p1w_nativeRequest", transfer(B)).getJSONObject("error").getString("message").contains("Another site's request"));
             }

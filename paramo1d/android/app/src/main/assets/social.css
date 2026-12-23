@@ -199,3 +199,10 @@ body.social-tabs-away .mobile-tabs{transform:translateY(110%)}
 .social-hour{aspect-ratio:1;border:0;padding:0;border-radius:2px;background:var(--soft,#eef2ef);min-width:0}
 .social-hour.h1{background:rgba(25,169,116,.3)}.social-hour.h2{background:rgba(25,169,116,.5)}.social-hour.h3{background:rgba(25,169,116,.75)}.social-hour.h4{background:rgba(25,169,116,1)}
 .social-hour.on{outline:2px solid var(--ink,#111)}
+/* 20 Dec: Parano1d Names rows (picture or @, with a direction badge). 23 Dec: mining rewards (NOID coin with a pick badge). */
+.history-icon.name-row{position:relative;overflow:visible}
+.history-icon.name-row img{width:100%;height:100%;object-fit:cover;border-radius:50%}
+.history-icon.mining-row{position:relative;overflow:visible;background:var(--green);border-color:var(--ink)}
+.history-icon.mining-row b{font:700 13px var(--mono);color:var(--ink)}
+.history-icon.mining-row .mining-coin::before{content:'N'}
+.mining-day-list{display:flex;flex-direction:column;gap:2px;margin-top:8px}

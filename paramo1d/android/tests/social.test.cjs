@@ -46,6 +46,7 @@ FEED.daily.likes = [0, 5, 40, 200, 30, 0, 25]; FEED.daily.voices = [0, 1, 2, 3, 
           return reply({ ...feed, window: r.window, ...(window.testSampleOff ? { sample: false } : {}) });
         }
         if (['open_link', 'report_email', 'explorer_tx'].includes(r.op)) return reply({ opening: true });
+        if (['social_share_image', 'share'].includes(r.op)) return reply({ shared: true });
         return base(id, encoded);
       };
     }, FEED);
@@ -194,30 +195,45 @@ FEED.daily.likes = [0, 5, 40, 200, 30, 0, 25]; FEED.daily.voices = [0, 1, 2, 3, 
     await page.screenshot({ path: path.join(output, 'social-analytics.png'), fullPage: true });
     checks.push('Analytics: topics with this week against last week (tap opens X); posting hours by weekday and UTC hour, tap for the number');
 
-    // Share on X (handoff-all-1218-social-share-on-x): X's own post box; never on sample data; only valid handles.
+    // Share (handoff-all-1218-social-share-on-x; since 20 Dec handoff-all-1220-social-share-card-image): a 1200×628 card
+    // picture plus the text through the system share sheet; never on sample data; only valid handles; never posts.
     await page.evaluate(() => { window.testSampleOff = true; });
     await page.evaluate(() => SocialUI.load(true));
     await page.click('#social-sections [data-section="overview"]');
     await page.locator('#social-share-top-voice').waitFor();
-    await page.click('#social-share-top-voice');
-    const shared = new URL((await calls('open_link')).pop().url);
-    assert.equal(shared.origin + shared.pathname, 'https://x.com/intent/post');
-    assert.equal(shared.searchParams.get('text'), 'Top $NOID influencer on X in the last 7 days: @alpha_one, 78.0% of all influence. Ranked on Parano1d World.');
-    assert.equal(shared.searchParams.get('url'), 'https://parano1dworld.com/#Social');
-    await page.click('#social-share-top-post');
-    assert.match(new URL((await calls('open_link')).pop().url).searchParams.get('text'), /^Top \$NOID post on X in the last 7 days: by @beta_two, 31 interactions\./);
-    for (const id of ['#social-share-trends', '#social-share-top3']) await page.locator(id).waitFor();
+    const shot = async (id, name) => {
+      const n = (await calls('social_share_image')).length;
+      await page.click(id);
+      await page.waitForFunction((n) => window.testCalls.filter(c => c.op === 'social_share_image').length > n, n);
+      const c = (await calls('social_share_image')).pop();
+      const png = Buffer.from(c.png_base64, 'base64');
+      assert.equal(png.subarray(1, 4).toString(), 'PNG');
+      assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [1200, 628], 'card size');
+      require('node:fs').writeFileSync(path.join(output, `social-card-${name}.png`), png);
+      return c.text;
+    };
+    const topText = await shot('#social-share-top-voice', 'influencer');
+    assert.equal(topText, 'Top $NOID influencer on X in the last 7 days: @alpha_one, 78.0% of all influence. Ranked on Parano1d World. parano1dworld.com/social');
+    assert.match(await shot('#social-share-top-post', 'post'), /^Top \$NOID post on X in the last 7 days: by @beta_two, 31 interactions\..* parano1dworld\.com\/social$/);
+    assert.match(await shot('#social-share-trends', 'trends'), /^\$NOID on X in the last 7 days: \d+ posts/);
+    assert.match(await shot('#social-share-top3', 'top3'), /^Top \$NOID voices on X in the last 7 days: 1\. @alpha_one 2\. @beta_two/);
     await page.click('#social-sections [data-section="compare"]');
-    await page.click('#social-share-matchup');
-    assert.match(new URL((await calls('open_link')).pop().url).searchParams.get('text'), /^\$NOID head to head on X in the last 7 days: @alpha_one \d+ vs @beta_two \d+ influence\./);
+    assert.match(await shot('#social-share-matchup', 'vs'), /^\$NOID head to head on X in the last 7 days: @alpha_one \d+ vs @beta_two \d+ influence\./);
     await page.click('#social-sections [data-section="voices"]');
     await page.click('#social-voices [data-handle="alpha_one"]');
-    await page.click('#social-share-rank');
-    assert.match(new URL((await calls('open_link')).pop().url).searchParams.get('text'), /^@alpha_one is #1 of 2 \$NOID voices on X in the last 7 days\./);
+    assert.match(await shot('#social-share-rank', 'rank'), /^@alpha_one is #1 of 2 \$NOID voices on X in the last 7 days\./);
     await page.evaluate(() => $('modal').close());
-    const long = await page.evaluate(() => new URL(SocialUI.shareUrl('x'.repeat(400))).searchParams.get('text'));
-    assert.equal(long.length, 256); assert.ok(long.endsWith('…'));
-    checks.push('Share on X: top influencer, top post, rank, matchup, trends and top influencers open X’s post box with the window’s text; cut to fit; none on sample data');
+    assert.equal((await calls('open_link')).filter(c => /x\.com\/intent/.test(c.url)).length, 0, 'no X link is opened; the person picks X in the share sheet');
+    const long = await page.evaluate(() => SocialUI.shareText('x'.repeat(400)));
+    assert.equal(long.length, 280); assert.ok(long.endsWith('… parano1dworld.com/social'));
+    // If a picture can't be made, the text is still shared.
+    await page.evaluate(() => { window.__realToDataURL = HTMLCanvasElement.prototype.toDataURL; HTMLCanvasElement.prototype.toDataURL = () => 'data:,'; });
+    await page.click('#social-sections [data-section="overview"]');
+    await page.click('#social-share-top-voice');
+    await page.waitForFunction(() => window.testCalls.some(c => c.op === 'share'));
+    assert.match((await calls('share')).pop().text, /parano1dworld\.com\/social$/);
+    await page.evaluate(() => { HTMLCanvasElement.prototype.toDataURL = window.__realToDataURL; });
+    checks.push('Share: top influencer, top post, trends, top influencers, matchup and rank each send a 1200×628 card picture with the text ending parano1dworld.com/social; no X link; text-only if no picture; none on sample data');
 
     // Bottom tab bar hides while scrolling down on Social and returns on scroll up and when leaving.
     await page.click('#social-sections [data-section="overview"]');

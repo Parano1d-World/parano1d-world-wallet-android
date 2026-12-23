@@ -24,7 +24,8 @@ final class ExplorerMap {
             if (!id.matches("[0-9a-f]{64}") || !(height instanceof Number) || ((Number) height).longValue() < 0 || received == null || spent == null) continue;
             JSONObject row = new JSONObject().put("txid", id).put("height", ((Number) height).longValue())
                 .put("address_received_micronoid", received).put("address_spent_micronoid", spent).put("coinbase", h.optBoolean("coinbase"));
-            Object t = h.opt("timestamp");
+            // 23 Dec (handoff-all-1223-mining-rewards-history): our explorer sends the block time as `ts`; older ones as `timestamp`.
+            Object t = h.has("timestamp") ? h.opt("timestamp") : h.opt("ts");
             if (t instanceof Number && ((Number) t).doubleValue() > 0) row.put("timestamp", ((Number) t).doubleValue());
             // 17 Dec (website kit 0108): the explorer's own row kind, what was paid, who it was with and a sold listing.
             // Hints only: the phone still checks the transaction body before it shows anything from them.

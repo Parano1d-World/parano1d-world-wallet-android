@@ -62,4 +62,15 @@ public class ExplorerMapTest {
         assertEquals("4", rows.getJSONObject(0).getJSONObject("name_tx").getString("serial"));
         org.junit.Assert.assertFalse(rows.getJSONObject(1).has("name_tx"));
     }
+
+    /** 23 Dec (handoff-all-1223-mining-rewards-history): our explorer's block time is `ts`; `timestamp` still works. */
+    @Test public void readsTheExplorersTs() throws Exception {
+        JSONObject body = new JSONObject().put("ok", true).put("address", A).put("history", new JSONArray()
+            .put(new JSONObject().put("txid", TX).put("height", 421503).put("receivedMicro", "14400000").put("spentMicro", "0").put("coinbase", true).put("ts", 1798030125))
+            .put(new JSONObject().put("txid", "ef".repeat(32)).put("height", 6).put("receivedMicro", "1").put("spentMicro", "0").put("timestamp", 1798000000)));
+        JSONArray rows = ExplorerMap.fromOwnExplorer(body, A).getJSONObject("activity").getJSONArray("transactions");
+        org.junit.Assert.assertEquals(1798030125d, rows.getJSONObject(0).getDouble("timestamp"), 0);
+        org.junit.Assert.assertTrue(rows.getJSONObject(0).getBoolean("coinbase"));
+        org.junit.Assert.assertEquals(1798000000d, rows.getJSONObject(1).getDouble("timestamp"), 0);
+    }
 }

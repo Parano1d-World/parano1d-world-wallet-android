@@ -2594,6 +2594,7 @@ public final class MainActivity extends Activity {
             String with = h.optString("with");
             if (WalletKeys.validAddress(with) && !with.equals(me) && !with.equals(HistoryInsights.MARKET)) row.put("with", with);
             if (h.has("kind")) row.put("explorer_kind", h.optString("kind"));
+            if (h.optDouble("timestamp", 0) > 0) row.put("timestamp", h.optDouble("timestamp")); // 23 Dec: the explorer's block time, shown until the phone reads the block
             String key = me + ":" + txid;
             JSONObject insight = INSIGHTS.get(key);
             // 19 Dec (kit 0115, as iOS 119): names rows (order, refund, fee share, name received) win over every other card,
@@ -3847,6 +3848,23 @@ public final class MainActivity extends Activity {
                 send.setClipData(ClipData.newRawUri("", uri));
                 if (!subject.isEmpty()) send.putExtra(Intent.EXTRA_SUBJECT, subject);
                 runOnUiThread(() -> startActivity(Intent.createChooser(send, "Share gift card").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))); return new JSONObject().put("shared", true);
+            }
+            case "social_share_image": {
+                // 20 Dec (handoff-all-1220-social-share-card-image, owner: "Attach the card image"): Social's stats card
+                // (public X data the page drew) plus the share text, through the system share sheet. The person picks X or
+                // anything else and posts there; the app never posts. A temporary file with a read-only grant, replaced each time.
+                String text = clip(request.getString("text"), 600), encoded = request.optString("png_base64");
+                if (encoded.length() > 12_000_000) throw new Exception("The card picture is too large to share.");
+                byte[] png = android.util.Base64.decode(encoded, android.util.Base64.DEFAULT);
+                if (png.length < 8 || (png[0] & 0xff) != 0x89 || png[1] != 'P' || png[2] != 'N' || png[3] != 'G') throw new Exception("Couldn't make the card picture.");
+                File dir = new File(getCacheDir(), "shared"); dir.mkdirs();
+                File[] old = dir.listFiles(); if (old != null) for (File f : old) if (f.getName().startsWith("social-card")) f.delete();
+                File file = new File(dir, "social-card.png"); java.nio.file.Files.write(file.toPath(), png);
+                Uri uri = androidx.core.content.FileProvider.getUriForFile(this, getPackageName() + ".shared", file);
+                Intent send = new Intent(Intent.ACTION_SEND).setType("image/png").putExtra(Intent.EXTRA_STREAM, uri).putExtra(Intent.EXTRA_TEXT, text)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                send.setClipData(ClipData.newRawUri("", uri));
+                runOnUiThread(() -> startActivity(Intent.createChooser(send, "Share").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))); return new JSONObject().put("shared", true);
             }
             case "share": {
                 String text = request.getString("text"), subject = clip(request.optString("subject"), 120);

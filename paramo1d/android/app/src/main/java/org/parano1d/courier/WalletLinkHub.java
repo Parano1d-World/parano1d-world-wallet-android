@@ -569,6 +569,21 @@ final class WalletLinkHub {
         return fails;
     }
 
+    static final String LOCKED = "Unlock the Parano1d Wallet app, then try again.";
+    static final String REPLACED = "replaced";
+    /**
+     * 22 Dec (as iOS 132): a newer request from the same site replaces an older one nothing has approved yet (that one
+     * is answered 4001), so a site that asked again after a dropped connection isn't refused with -32002.
+     * Another site's open request still gets -32002. Call while holding the class lock.
+     */
+    private static void replaceSameSite(String origin) {
+        if (pendingRequest != null && origin.equals(pendingRequest.optString("origin")) && requestAnswer != null && !requestAnswer.isDone()) {
+            requestAnswer.complete(REPLACED); pendingRequest = null; requestAnswer = null;
+        }
+        if (ask != null && origin.equals(ask.optString("origin")) && askAnswer != null && !askAnswer.isDone()) {
+            askAnswer.complete(false); ask = null; askAnswer = null;
+        }
+    }
     static JSONObject error(int code, String message) {
         try { return new JSONObject().put("error", new JSONObject().put("code", code).put("message", message)); }
         catch (Exception impossible) { return new JSONObject(); }
@@ -576,7 +591,9 @@ final class WalletLinkHub {
 
     /** The same answers as iOS: the address only after the person approves, the verified balance, no blind signing. */
     static JSONObject answer(String origin, String method, Object params) throws Exception {
-        if (host == null || !host.ready()) return error(4100, "Unlock the wallet first");
+        // 22 Dec (handoff-ios-android-1222-walletlink-locked-stake-burn, as iOS 132): plain wording. While locked the links
+        // are paused; a request the site sends then waits at the relay and shows as soon as the wallet is unlocked.
+        if (host == null || !host.ready()) return error(4100, LOCKED);
         switch (method) {
             case "p1w_chainId": return new JSONObject().put("result", "parano1d:mainnet");
             case "p1w_accounts": return new JSONObject().put("result", isConnected(origin) ? new JSONArray().put(host.address()) : new JSONArray());
@@ -584,6 +601,7 @@ final class WalletLinkHub {
                 if (isConnected(origin)) return new JSONObject().put("result", new JSONArray().put(host.address()));
                 java.util.concurrent.CompletableFuture<Boolean> answer = new java.util.concurrent.CompletableFuture<>();
                 synchronized (WalletLinkHub.class) {
+                    replaceSameSite(origin);
                     if (ask != null) return error(-32002, waiting(ask, origin));
                     if (pendingRequest != null) return error(-32002, waiting(pendingRequest, origin));
                     ask = new JSONObject().put("id", Long.toString(System.nanoTime())).put("origin", origin).put("host", WalletLink.host(origin));
@@ -693,6 +711,7 @@ final class WalletLinkHub {
         java.util.concurrent.CompletableFuture<String> answer = new java.util.concurrent.CompletableFuture<>();
         JSONObject mine;
         synchronized (WalletLinkHub.class) {
+            replaceSameSite(origin);
             if (pendingRequest != null) return error(-32002, waiting(pendingRequest, origin));
             if (ask != null) return error(-32002, waiting(ask, origin));
             pendingRequest = new JSONObject().put("id", Long.toString(System.nanoTime())).put("origin", origin).put("host", WalletLink.host(origin)).put("request", clean);
@@ -706,6 +725,7 @@ final class WalletLinkHub {
         boolean stillAsking;
         synchronized (WalletLinkHub.class) { stillAsking = mine.optBoolean("ask_payments"); if (requestAnswer == answer) { pendingRequest = null; requestAnswer = null; } }
         host.changed();
+        if (REPLACED.equals(txid)) return error(4001, "A newer request from this site replaced this one.");
         if (NOT_NOW.equals(txid) || (txid == null && stillAsking)) return error(4200, PAYMENTS_OFF);
         return txid != null && txid.matches("[0-9a-f]{64}") ? new JSONObject().put("result", new JSONObject().put("txid", txid)) : error(4001, "You rejected the request.");
     }

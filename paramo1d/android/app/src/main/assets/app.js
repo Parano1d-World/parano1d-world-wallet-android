@@ -689,7 +689,7 @@ function explainSentence(kind, d = {}) {
       : `${d.host} asked this wallet for a payment, and you approved ${hiddenOr(d.amount)} NOID in your Send review.`;
     case 'stake': return `You locked ${hiddenOr(d.amount)} ${d.name} until block ${Number(d.to || 0).toLocaleString('en-US')}. They stay in your wallet.`;
     case 'combine': return 'You combined your coins into one. Only the network fee left the wallet.';
-    case 'mining': return 'A mining reward paid to this wallet.';
+    case 'mining': return d.amount && !hideBalances ? `A block this wallet mined created ${d.amount} NOID for it. Nobody sent it: the network pays each block’s miner.` : 'A block this wallet mined created new NOID for it. Nobody sent it: the network pays each block’s miner.';
     case 'reward': return 'A staking reward from the O1 Network Fund.';
     case 'sent': return hideBalances ? 'You sent NOID and paid a network fee.' : d.fee ? `You sent ${d.amount} NOID and paid a ${d.fee} NOID network fee.` : `You sent ${d.amount} NOID.`;
     default: return hideBalances || !d.amount ? 'NOID arrived in this wallet.' : `${d.amount} NOID arrived in this wallet.`;
@@ -874,7 +874,57 @@ function showInsight(txid, height, ins, checked) {
     note, details], 'HISTORY');
 }
 /** A plain explorer-reported row's card: received or sent, from or to, and where it came from. */
+/** 23 Dec (as iOS 133): the NOID coin with a pick badge. */
+function miningIcon() { return withClass(element('span', { class: 'history-icon', 'aria-hidden': 'true' }, element('b', { class: 'mining-coin' }), element('i', { class: 'history-badge' }, icon('mining'))), 'mining-row'); }
+const confirmationsOf = (height) => { const tip = Number(state?.chain?.height || 0), h = Number(height || 0); return tip && h && tip >= h ? tip - h + 1 : 0; };
+/** 23 Dec (handoff-all-1223-mining-rewards-history, as iOS 133): a block reward this wallet mined. */
+function showMiningReward(x) {
+  const net = explorerNet(x), amount = net == null ? '' : micro((net < 0n ? -net : net).toString()), ms = historyTime({ kind: 'explorer', x }), conf = confirmationsOf(x.height);
+  const row = (label, value, id) => element('div', { class: 'review-row', id }, element('span', { text: label }), element('strong', { text: value }));
+  modal('Mining reward', [txTile('received', amount),
+    element('p', { class: 'card-note', id: 'mining-what', text: 'New NOID created by a block this wallet mined. Nobody sent it: the network paid it to the block’s miner.' }),
+    row('Block', Number(x.height || 0).toLocaleString('en-US'), 'mining-block'),
+    ms ? row('Mined', `${historyDay(ms)} · ${historyClock(ms)}`, 'mining-time') : '',
+    conf ? row('Confirmations', conf.toLocaleString('en-US'), 'mining-conf') : '',
+    explainLine(explainSentence('mining', { amount })),
+    element('p', { class: 'card-note', text: 'Explorer-reported activity · your balance and sending still come from this phone’s node.' }),
+    element('details', { class: 'advanced-settings' }, element('summary', { text: 'Details' }),
+      element('div', { class: 'detail', text: x.txid }), explorerButton(x.txid), explainButton(x.txid, () => showMiningReward(x)))], 'HISTORY');
+}
+/** A day's run of 3 or more rewards: one entry, each block listed when opened. */
+function showMiningDay(d) {
+  const total = d.entries.reduce((s, e) => s + (explorerNet(e.x) || 0n), 0n);
+  const heights = d.entries.map(e => Number(e.x.height || 0)).sort((a, b) => a - b);
+  modal(`Mining rewards · ${d.entries.length} blocks`, [txTile('received', micro(total.toString())),
+    element('p', { class: 'card-note', id: 'mining-day-range', text: `Blocks ${heights[0].toLocaleString('en-US')} to ${heights[heights.length - 1].toLocaleString('en-US')}` }),
+    element('div', { class: 'mining-day-list', id: 'mining-day-list' }, ...d.entries.map(e => element('button', { class: 'receipt-row compact-row', type: 'button', 'data-txid': e.x.txid, onclick: () => showMiningReward(e.x) },
+      miningIcon(), element('span', { class: 'compact-main' }, element('strong', { text: `Block ${Number(e.x.height || 0).toLocaleString('en-US')}` }), element('small', { class: 'history-line', text: [historyClock(historyTime(e)), 'Explain'].join(' · ') })),
+      element('span', { class: 'compact-side' }, element('span', { class: 'compact-amount amount-in', text: signedNoid(explorerNet(e.x)) })))))], 'HISTORY');
+}
+function miningDayRow(d) {
+  const total = d.entries.reduce((s, e) => s + (explorerNet(e.x) || 0n), 0n);
+  const heights = d.entries.map(e => Number(e.x.height || 0)).sort((a, b) => a - b);
+  return element('button', { class: 'receipt-row compact-row', id: `mining-day-${d.day.replace(/\W+/g, '-')}`, 'data-kind': 'received', onclick: () => showMiningDay(d) },
+    miningIcon(), element('span', { class: 'compact-main' }, element('strong', { text: `Mining rewards · ${d.entries.length} blocks` }),
+      element('small', { class: 'history-line', text: `Blocks ${heights[0].toLocaleString('en-US')} to ${heights[heights.length - 1].toLocaleString('en-US')}` })),
+    element('span', { class: 'compact-side' }, element('span', { class: 'compact-amount amount-in', text: signedNoid(total) })));
+}
+/** Folds each day's 3+ mining rewards into one entry where the newest of them sits. */
+function foldMiningDays(list) {
+  const byDay = new Map();
+  for (const e of list) if (isMining(e) && !e.pinned) { const d = historyDay(historyTime(e)); (byDay.get(d) || byDay.set(d, []).get(d)).push(e); }
+  const fold = new Map([...byDay].filter(([, es]) => es.length >= 3));
+  if (!fold.size) return list;
+  const out = [], placed = new Set();
+  for (const e of list) {
+    const d = isMining(e) && !e.pinned ? historyDay(historyTime(e)) : null;
+    if (!d || !fold.has(d)) { out.push(e); continue; }
+    if (!placed.has(d)) { out.push({ kind: 'mining-day', day: d, entries: fold.get(d), key: e.key, pinned: false, time: historyTime(e) }); placed.add(d); }
+  }
+  return out;
+}
 function showExplorerRow(x) {
+  if (x.coinbase && !(explorerNet(x) < 0n)) return showMiningReward(x);
   const net = explorerNet(x), sent = net != null && net < 0n, who = historyWho({ kind: 'explorer', x });
   const amount = net == null ? '' : micro((sent ? -net : net).toString());
   const kind = sent ? 'sent' : x.coinbase ? 'mining' : explorerReward(x) ? 'reward' : 'received';
@@ -1156,10 +1206,12 @@ function showHistory() {
 /** 14 Dec (as iOS 99): compact history. Filter chips; day groups; one line per row (icon, title, time) with the amount on
  *  the right (green "+" in, "−" out); a pill only when pending or failed. Tapping opens the summary; IDs sit under Details. */
 const HISTORY_FILTERS = [['all', 'All'], ['sent', 'Sent'], ['received', 'Received'], ['swaps', 'Swaps'], ['stakes', 'Stakes']];
+// 23 Dec (handoff-all-1223-mining-rewards-history, as iOS 133): a Mining chip, only for wallets that have mining rewards.
+const isMining = (e) => e?.kind === 'explorer' && !!e.x?.coinbase;
 function historyGroup(e) {
   if (e.kind === 'stake') return 'stakes';
   if (e.kind === 'send') return 'sent';
-  if (e.kind === 'explorer') { if (e.x.insight?.kind === 'token_buy') return 'swaps'; if (e.x.insight?.kind === 'name_order') return 'sent'; if (isNameKind(e.x.insight)) return 'received'; const n = explorerNet(e.x); return n != null && n < 0n ? 'sent' : 'received'; }
+  if (e.kind === 'explorer') { if (e.x.coinbase) return 'received'; if (e.x.insight?.kind === 'token_buy') return 'swaps'; if (e.x.insight?.kind === 'name_order') return 'sent'; if (isNameKind(e.x.insight)) return 'received'; const n = explorerNet(e.x); return n != null && n < 0n ? 'sent' : 'received'; }
   if (ExplorerHistory.insightFor(e.r.txid)?.kind === 'token_buy') return 'swaps';
   const mine = (state?.prepared_payments || []).some(p => p.txid === e.r.txid);
   return mine || e.r.direction === 'sent' ? 'sent' : 'received';
@@ -1169,6 +1221,8 @@ function historyTime(e) {
   if (e.kind === 'send') return Number(e.p.created_ms) || 0;
   const height = e.kind === 'explorer' ? e.x.height : e.r.height;
   const known = BlockTimes.ms(height); if (known) return known;
+  // 23 Dec: the explorer's own block time (its `ts`), when this phone hasn't looked the block up yet.
+  if (e.kind === 'explorer' && Number(e.x.timestamp) > 0) return Number(e.x.timestamp) * 1000;
   const tip = Number(state?.chain?.height || 0), h = Number(height || 0);
   return tip && h ? Date.now() - Math.max(0, tip - h) * 30000 : 0;
 }
@@ -1202,7 +1256,8 @@ function compactRow(e) {
     if (isInsight(ins)) { title = insightTitle(ins); art = insightIcon(ins); open = () => showInsight(x.txid, x.height, ins, false); }
     else if (burn) { title = burn.name ? `Burned @${burn.name}` : 'Burned a name NFT'; iconName = 'flame'; open = () => showNameBurn(burn, x.txid, net != null && net < 0n ? micro((-net).toString()) : '', x.height); }
     else if (pay) { title = pay.swap ? 'No1d Swap · NOID locked for a swap' : `Paid ${pay.host}`; if (pay.swap) iconName = 'swap'; open = () => showSitePay(pay, x.txid, micro((-net).toString()), '', x.height); }
-    else { title = net < 0n ? 'Sent' : x.coinbase ? 'Mining reward' : explorerReward(x) ? 'Staking reward' : 'Received'; open = () => showExplorerRow(x); }
+    else if (x.coinbase && !(net < 0n)) { title = 'Mining reward'; art = miningIcon(); open = () => showExplorerRow(x); }
+    else { title = net < 0n ? 'Sent' : explorerReward(x) ? 'Staking reward' : 'Received'; open = () => showExplorerRow(x); }
     amount = signedNoid(net); amountClass = net > 0n ? ' amount-in' : '';
     // 19 Dec (as iOS 119): a name that arrived shows its serial on the right, not an amount.
     if (ins?.kind === 'name_received') { amount = `#${ins.serial}`; amountClass = ''; }
@@ -1230,7 +1285,7 @@ function compactRow(e) {
   const whoAddress = historyWho(e), who = whoName(whoAddress);
   // 17 Dec (iOS 115): a sender that starts and ends like a known address but isn't it.
   const twin = group === 'received' && whoAddress !== (state?.profile?.address || '') ? lookalikeAddress(whoAddress) : null;
-  const line = element('small', { class: 'history-line', text: [historyClock(ms), who].filter(Boolean).join(' · ') });
+  const line = element('small', { class: 'history-line', text: isMining(e) ? [historyClock(ms), `Block ${Number(e.x.height || 0).toLocaleString('en-US')}`].filter(Boolean).join(' · ') : [historyClock(ms), who].filter(Boolean).join(' · ') });
   if (twin) line.append(' · ', element('span', { class: 'history-lookalike', text: 'Look-alike address' }));
   return element('button', { class: `receipt-row compact-row ${e.kind === 'send' ? 'send-row' : e.kind === 'stake' ? 'stake-row' : ''}${pill ? ` tag-${e.o.tag}` : ''}`, 'data-txid': txid, 'data-kind': group, onclick: open },
     art || element('span', { class: `history-icon${e.kind === 'stake' ? ' locked' : ''}`, 'aria-hidden': 'true' }, icon(iconName)),
@@ -1273,17 +1328,20 @@ function renderHistory() {
   const wallet = state?.profile?.address || '';
   if (wallet !== historyView.wallet) { historyView.wallet = wallet; historyView.shown = 5; historyView.dustOpen = false; }
   const filters = $('history-filters');
-  if (filters) filters.replaceChildren(...HISTORY_FILTERS.map(([key, label]) => element('button', { class: `history-chip${historyView.filter === key ? ' active' : ''}`, id: `history-filter-${key}`, 'aria-pressed': String(historyView.filter === key), text: label,
+  const everything = historyEntries(), mined = everything.some(isMining);
+  if (historyView.filter === 'mining' && !mined) historyView.filter = 'all';
+  const chips = mined ? [...HISTORY_FILTERS, ['mining', 'Mining']] : HISTORY_FILTERS;
+  if (filters) filters.replaceChildren(...chips.map(([key, label]) => element('button', { class: `history-chip${historyView.filter === key ? ' active' : ''}`, id: `history-filter-${key}`, 'aria-pressed': String(historyView.filter === key), text: label,
     onclick: () => { historyView.filter = key; historyView.shown = 5; renderHistory(); } })));
-  const all = foldSmallDeposits(historyEntries().filter(e => historyView.filter === 'all' || historyGroup(e) === historyView.filter)
-    .map(e => [e, historyTime(e)]).sort((a, b) => (b[0].pinned - a[0].pinned) || (b[1] - a[1]) || (b[0].key - a[0].key)).map(([e]) => e));
+  const all = foldMiningDays(foldSmallDeposits(everything.filter(e => historyView.filter === 'all' || (historyView.filter === 'mining' ? isMining(e) : historyGroup(e) === historyView.filter))
+    .map(e => [e, historyTime(e)]).sort((a, b) => (b[0].pinned - a[0].pinned) || (b[1] - a[1]) || (b[0].key - a[0].key)).map(([e]) => e)));
   const shown = all.slice(0, historyView.shown);
-  BlockTimes.fill(shown.filter(e => e.kind === 'receipt' || e.kind === 'explorer').map(e => e.kind === 'explorer' ? e.x.height : e.r.height), () => { if (historyView.open) renderHistory(); });
+  BlockTimes.fill(shown.flatMap(e => e.kind === 'mining-day' ? e.entries : [e]).filter(e => e.kind === 'receipt' || e.kind === 'explorer').map(e => e.kind === 'explorer' ? e.x.height : e.r.height), () => { if (historyView.open) renderHistory(); });
   // Day groups; a pending transfer stays pinned at the top under "Pending". iOS 237: an unreadable row is skipped.
   const out = []; let last = null;
   for (const e of shown) {
-    let row; try { row = e.kind === 'dust' ? dustRow(e) : compactRow(e); } catch { continue; }
-    const day = e.pinned ? 'Pending' : historyDay(e.kind === 'dust' ? e.time : historyTime(e));
+    let row; try { row = e.kind === 'dust' ? dustRow(e) : e.kind === 'mining-day' ? miningDayRow(e) : compactRow(e); } catch { continue; }
+    const day = e.pinned ? 'Pending' : historyDay(e.kind === 'dust' || e.kind === 'mining-day' ? e.time : historyTime(e));
     if (day !== last) { out.push(element('h3', { class: 'history-day', text: day })); last = day; }
     out.push(row);
   }
