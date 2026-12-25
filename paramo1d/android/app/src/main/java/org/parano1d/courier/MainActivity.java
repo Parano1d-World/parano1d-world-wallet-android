@@ -69,6 +69,8 @@ public final class MainActivity extends Activity {
     private static final String ORIGIN = "https://appassets.androidplatform.net";
     private static volatile Thread chatThread; private static volatile long chatTaskStarted;
     private static volatile boolean chargeChecking, giftChecking;
+    /** 24 Dec: the gift card address the last gift_check found free of NFTs (GiftCardGuard). Only that card can be swept. */
+    private static volatile String giftCleared;
     private static final ExecutorService chatWorker = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS, new ArrayBlockingQueue<>(32)) {
         @Override protected void beforeExecute(Thread thread, Runnable task) { chatThread = thread; chatTaskStarted = android.os.SystemClock.elapsedRealtime(); }
         @Override protected void afterExecute(Runnable task, Throwable error) { chatTaskStarted = 0; }
@@ -1169,6 +1171,9 @@ public final class MainActivity extends Activity {
                         if (op.equals("payment_preview") && (!ownWalletAddress(request.optString("address")) || request.optBoolean("use_cached") || !request.optString("chat").isEmpty() || !request.optString("invoice_id").isEmpty()))
                             throw new Exception("A gift card is claimed into one of this phone's own wallets only.");
                         if (op.equals("payment_send")) { JSONObject review = data.optJSONObject("pending_review"); if (review == null || !giftFrom.equals(review.optString("gift_from"))) throw new Exception("Payment review has changed"); }
+                        // 24 Dec (GiftCardGuard): this phone moves only a card's NOID, so a card is swept only after gift_check
+                        // found no NFT on it. A name gift card would otherwise lose its name NFT on the card.
+                        if (!giftFrom.equals(giftCleared)) throw new Exception("Check the gift card again before moving its NOID. Nothing was moved.");
                         request.put("gift_from", giftFrom).put("gift_view", true); // the card's view goes to gift- files, never this wallet's
                         if (op.equals("payment_preview")) clearGiftView(); // a fresh view; the send then uses the one this review made
                     } else if (op.equals("payment_send") && data.optJSONObject("pending_review") != null && data.getJSONObject("pending_review").has("gift_from")) throw new Exception("Payment review has changed");
@@ -1462,11 +1467,23 @@ public final class MainActivity extends Activity {
                             clearGiftView();
                             JSONObject checked = withEndpoints(giftSettings, args);
                             if (checked.optBoolean("deferred") || !checked.has("balance_micronoid")) throw new Exception("not checked");
-                            reply(id, success(new JSONObject().put("gift_address", from).put("balance", checked.optString("balance")).put("balance_micronoid", checked.optString("balance_micronoid"))
-                                .put("height", checked.optLong("balance_height", checked.optLong("height")))));
+                            // 24 Dec (GiftCardGuard): does the card also hold a name or another NFT? This phone's verified State
+                            // first; the website's name pointer as well when it can be asked (never in Parano1d mode).
+                            giftCleared = null;
+                            org.json.JSONArray verifiedNfts = null; String pointer = null;
+                            try { verifiedNfts = GiftCardGuard.verifiedNfts(AssetIndex.assets(artifacts, chainDir, from), from); } catch (Exception noState) { }
+                            try { Object[] pointerAnswer = nameFetch("https://parano1dworld.com/api/names/by-address/" + from, 64 * 1024); pointer = GiftCardGuard.pointerName((Integer) pointerAnswer[0], (byte[]) pointerAnswer[1]); } catch (Exception noPointer) { }
+                            Integer explorerNfts = null; // asked only when this phone has no verified State of its own
+                            if (verifiedNfts == null) try { Object[] holdingsAnswer = nameFetch("https://parano1dworld.com/api/explorer/holdings?id=" + from, 2 * 1024 * 1024); explorerNfts = GiftCardGuard.explorerNftCount((Integer) holdingsAnswer[0], (byte[]) holdingsAnswer[1]); } catch (Exception noHoldings) { }
+                            JSONObject nftVerdict = GiftCardGuard.verdict(verifiedNfts, pointer, explorerNfts);
+                            if (!nftVerdict.optBoolean("holds_nft")) giftCleared = from;
+                            JSONObject giftAnswer = new JSONObject().put("gift_address", from).put("balance", checked.optString("balance")).put("balance_micronoid", checked.optString("balance_micronoid"))
+                                .put("height", checked.optLong("balance_height", checked.optLong("height")));
+                            for (java.util.Iterator<String> nftFields = nftVerdict.keys(); nftFields.hasNext(); ) { String nftField = nftFields.next(); giftAnswer.put(nftField, nftVerdict.get(nftField)); }
+                            reply(id, success(giftAnswer));
                         } catch (Exception failed) {
                             String message = String.valueOf(failed.getMessage());
-                            reply(id, failure(new Exception(message.contains("own address") ? message : "Couldn't check this gift card right now. Nothing was changed; try again in a moment.")));
+                            reply(id, failure(new Exception(message.contains("own address") || message.equals(GiftCardGuard.UNKNOWN) ? message : "Couldn't check this gift card right now. Nothing was changed; try again in a moment.")));
                         } finally { clearGiftView(); giftChecking = false; } }); }
                         catch (java.util.concurrent.RejectedExecutionException busy) { giftChecking = false; reply(id, failure(new Exception("Busy. Try again in a moment."))); }
                         return;

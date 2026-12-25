@@ -76,8 +76,10 @@ window.Avatars = (() => {
   function ownedNFTs() {
     const me = state?.profile?.address || ''; if (!me || typeof assetState === 'undefined' || !assetState) return [];
     const found = new Map();
-    for (const l of assetState.listings?.items || []) if (l.seller === me && l.collection_id) found.set(`${l.collection_id}:${l.serial}:${me}`, { ...l, listed: true });
-    for (const h of assetState.holdings?.items || []) if (h.type === 'nft' && h.owner === me && h.collection_id) found.set(`${h.collection_id}:${h.serial}:${me}`, h);
+    // 23 Dec (owner): retired names collections are hidden, so they can't be picked either.
+    const retired = typeof RETIRED_NAMES_COLLECTIONS !== 'undefined' ? RETIRED_NAMES_COLLECTIONS : new Set();
+    for (const l of assetState.data?.listings?.items || []) if (l.seller === me && l.collection_id && !retired.has(l.collection_id)) found.set(`${l.collection_id}:${l.serial}:${me}`, { ...l, listed: true });
+    for (const h of assetState.data?.holdings?.items || []) if (h.type === 'nft' && h.owner === me && h.collection_id && !retired.has(h.collection_id)) found.set(`${h.collection_id}:${h.serial}:${me}`, h);
     return [...found.entries()].sort(([a], [b]) => a < b ? -1 : 1).map(([k, item]) => ({ key: k, item }));
   }
 
@@ -140,8 +142,13 @@ window.Avatars = (() => {
     else if (m === 'character') result.character = C().encode(character());
     else if (m === 'nft') {
       const pick = STORE_EDITION ? null : ownedNFTs().find((x) => x.key === get('nft'));
-      if (!pick) throw new Error('Refresh verified NFT holdings or listings before sharing this avatar.');
-      result.metadataHash = pick.item.metadata_hash; result.collection = pick.item.collection_id; result.serial = String(pick.item.serial);
+      // 24 Dec: a picture picked from a retired names collection is hidden now; share initials instead of failing.
+      const hiddenPick = typeof RETIRED_NAMES_COLLECTIONS !== 'undefined' && RETIRED_NAMES_COLLECTIONS.has(String(get('nft') || '').split(':')[0]);
+      if (!pick && hiddenPick) result.kind = 'initials';
+      else {
+        if (!pick) throw new Error('Refresh verified NFT holdings or listings before sharing this avatar.');
+        result.metadataHash = pick.item.metadata_hash; result.collection = pick.item.collection_id; result.serial = String(pick.item.serial);
+      }
     } else result.kind = 'initials';
     if (!validShared({ ...result, character: result.character ?? null })) throw new Error('Your avatar selection is unavailable or invalid. Open avatar settings to choose again.');
     // Same key order and fields as iOS's JSONEncoder (character only when present).

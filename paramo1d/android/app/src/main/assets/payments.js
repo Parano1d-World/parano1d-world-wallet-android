@@ -202,6 +202,16 @@ const Payments = (() => {
       let card;
       try { card = await native('gift_check', { gift_key: key }); }
       catch (error) { result.replaceChildren(element('p', { class: 'mining-note orange', id: 'gift-error', text: explainError(error.message) })); return; }
+      // 24 Dec (GiftCardGuard): this app moves only a card's NOID. A card that also holds a name or another NFT is left
+      // alone, so the NFT is never stranded on it.
+      if (card.holds_nft) {
+        key = null;
+        const holds = card.nft_name ? `This card holds the Parano1d name @${card.nft_name}.` : Number(card.nft_count) > 1 ? `This card holds ${card.nft_count} NFTs.` : 'This card holds an NFT.';
+        result.replaceChildren(element('p', { class: 'mining-note orange', id: 'gift-holds-nft', text: holds }),
+          element('p', { class: 'card-note', id: 'gift-holds-nft-note', text: takeBack ? 'This app can’t move a card’s NFT yet. Take the card back on parano1dworld.com, so the NFT comes back with the NOID. Nothing was moved.'
+            : 'This app can’t move a card’s NFT yet. Claim the card on parano1dworld.com, so the NFT moves into your wallet with the NOID. Nothing was moved.' }));
+        return;
+      }
       const micro = BigInt(card.balance_micronoid || '0');
       if (micro === 0n) { key = null; result.replaceChildren(element('p', { id: 'gift-empty', text: takeBack ? `This card is empty (checked at verified block ${Number(card.height).toLocaleString()}). It may already have been claimed, or not funded yet.` : `This gift card is empty (checked at verified block ${Number(card.height).toLocaleString()}). It may have been claimed already.` })); return; }
       drawFace(window.GiftThemes ? GiftThemes.plain(micro.toString()) : card.balance);

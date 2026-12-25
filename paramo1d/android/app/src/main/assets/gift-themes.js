@@ -9,7 +9,7 @@ const GiftThemes = (() => {
     ['newyear', 'New Year fireworks', 'Occasions', 'Happy New Year', 'Here’s to a great year.'],
     ['birthday', 'Birthday cake & balloons', 'Occasions', 'Happy Birthday', 'Hope it’s your best one yet.'],
     ['thanks', 'Thank-you bouquet', 'Occasions', 'Thank You', 'I really appreciate you.', true],
-    ['congrats', 'Congrats confetti', 'Occasions', 'Congratulations', 'You earned it.'],
+    ['congrats', 'Congrats confetti', 'Occasions', 'Congratulations', 'You did it.'],
     ['love', 'Love letter', 'Occasions', 'With Love', 'Thinking of you.'],
     ['present', 'Gift box', 'Occasions', 'A Gift For You', 'A little something for you!'],
     ['halloween', 'Halloween night', 'Occasions', 'Happy Halloween', 'Treat yourself.'],

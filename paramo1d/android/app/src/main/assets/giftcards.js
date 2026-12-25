@@ -380,7 +380,8 @@ const GiftCardsUI = (() => {
       held = BigInt(checked.balance_micronoid || '0');
       if (held === 0n) throw new Error('This card is empty: it was claimed or taken back. Make a new card instead.');
       // Plans a move of everything on the card (no signing): fails if a claim is already taking it.
-      await native('payment_preview', { address: state.profile.address, send_max: true, gift_key: key, use_cached: false });
+      // 24 Dec: a card that holds an NFT is never planned for a sweep (GiftCardGuard); adding NOID to it is still fine.
+      if (!checked.holds_nft) await native('payment_preview', { address: state.profile.address, send_max: true, gift_key: key, use_cached: false });
     } catch (error) {
       const text = String(error?.message || '');
       if (/already in a transfer|confirming/i.test(text)) throw new Error('This card is being claimed right now. Make a new card instead.');

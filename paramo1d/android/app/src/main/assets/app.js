@@ -757,6 +757,8 @@ const isInsight = (ins) => INSIGHT_KINDS.includes(ins?.kind);
 const isNameKind = (ins) => NAME_KINDS.includes(ins?.kind);
 /** 20 Dec: the one collection whose NFTs are names (NoidNames.OFFICIAL_COLLECTION). */
 const NAMES_COLLECTION = 'abf6b83f460d38388ebb04499c82d081aba79f6d6aa97d089eb0ff569449ec23';
+/** 23 Dec (owner): the two retired names collections are hidden everywhere in the app, as on the website. */
+const RETIRED_NAMES_COLLECTIONS = new Set(['9226462e7c871481368f5679458d437514fe67b369ce7f76ab3a2cdec2a5d73c', '212640a5fa1d36102074c4410cbb70017d411ac8337a3fdb06cf84655091849b']);
 /** The picture of a name NFT this wallet holds (hash-checked media, artwork setting respected), or ''. */
 function namePicture(serial) {
   if (!serial || typeof assetView !== 'function') return '';
@@ -2110,15 +2112,15 @@ function scheduleAssetRender() { clearTimeout(assetRenderTimer); assetRenderTime
 function assetView() {
   const d = assetState.data;
   if (!d?.installed) return null;
-  const items = d.holdings?.items || [];
+  const items = (d.holdings?.items || []).filter(i => !(i.type === 'nft' && RETIRED_NAMES_COLLECTIONS.has(i.collection_id)));
   const nfts = items.filter(i => i.type === 'nft'), tokens = items.filter(i => i.type === 'token');
   const collections = new Map();
-  for (const c of d.holdings?.collections || []) collections.set(c.collection_id, { ...c, items: [] });
+  for (const c of d.holdings?.collections || []) if (!RETIRED_NAMES_COLLECTIONS.has(c.collection_id)) collections.set(c.collection_id, { ...c, items: [] });
   // This wallet's own listed NFTs: by number among the others with a "For sale" badge (internal edition, iOS 216); the
   // Play edition keeps them below the wallet's NFTs, view-only, with "LISTED" (the design notes §3).
   const me = state?.profile?.address || '';
   const held = new Set(nfts.map(n => `${n.collection_id}#${n.serial}`));
-  const listed = me ? (d.listings?.items || []).filter(l => l.seller === me && l.collection_id && !held.has(`${l.collection_id}#${l.serial}`)).map(l => ({ ...l, type: 'nft', owner: me, listed: true })) : [];
+  const listed = me ? (d.listings?.items || []).filter(l => l.seller === me && l.collection_id && !RETIRED_NAMES_COLLECTIONS.has(l.collection_id) && !held.has(`${l.collection_id}#${l.serial}`)).map(l => ({ ...l, type: 'nft', owner: me, listed: true })) : [];
   for (const n of [...nfts, ...listed]) { if (!collections.has(n.collection_id)) collections.set(n.collection_id, { collection_id: n.collection_id, items: [] }); collections.get(n.collection_id).items.push(n); }
   const bySerial = (a, b) => { const x = BigInt(a.serial || '0'), y = BigInt(b.serial || '0'); return x < y ? -1 : x > y ? 1 : 0; };
   for (const c of collections.values()) c.items.sort((a, b) => (STORE_EDITION ? !!a.listed - !!b.listed : 0) || bySerial(a, b));

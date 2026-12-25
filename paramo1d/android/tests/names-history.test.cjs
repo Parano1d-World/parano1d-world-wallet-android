@@ -35,7 +35,8 @@ const PIC = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJA
         if (r.op === 'asset_pending') return reply(id, { entries: [] });
         if (r.op === 'assets') return reply(id, { installed: true, holdings: { height: 400000, items: [
           { type: 'nft', owner: s.profile.address, collection_id: f.NAMES, serial: '4', metadata_hash: 'b4'.repeat(32) },
-          { type: 'nft', owner: s.profile.address, collection_id: f.NAMES, serial: '9', metadata_hash: 'b9'.repeat(32) }], collections: [] }, listings: { items: [] }, markets: { items: [] } });
+          { type: 'nft', owner: s.profile.address, collection_id: f.NAMES, serial: '9', metadata_hash: 'b9'.repeat(32) },
+          { type: 'nft', owner: s.profile.address, collection_id: '9226462e7c871481368f5679458d437514fe67b369ce7f76ab3a2cdec2a5d73c', serial: '7', metadata_hash: 'b7'.repeat(32) }], collections: [] }, listings: { items: [] }, markets: { items: [] } });
         if (r.op === 'asset_media') return reply(id, r.hash === 'b4'.repeat(32) ? { name: 'neo', thumbnail: f.PIC } : { name: 'rocky', thumbnail: f.PIC });
         if (r.op === 'block_times') return reply(id, { times: Object.fromEntries(r.heights.map(h => [h, 1797000000 + h])) });
         if (r.op === 'history_insights') return reply(id, { address: s.profile.address, rows: [
@@ -171,6 +172,16 @@ const PIC = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJA
     await page.waitForFunction(() => testCalls.some(c => c.op === 'wallet_link_request_done' && c.id === 'b2'));
     assert.equal((await calls(page, 'wallet_link_request_done')).at(-1).txid, undefined);
     assert.equal((await calls(page, 'asset_send_prepare')).length, before, 'nothing planned');
+    // 24 Dec: a retired names NFT is hidden in the gallery, but a site's burn of it still reaches the review.
+    const OLD = '9226462e7c871481368f5679458d437514fe67b369ce7f76ab3a2cdec2a5d73c';
+    assert.equal(await page.evaluate(o => (assetView()?.nfts || []).some(n => n.collection_id === o), OLD), false, 'hidden in the gallery');
+    await page.evaluate((o) => { testState.wallet_link.request = { id: 'b3', origin: 'https://parano1dworld.com', host: 'parano1dworld.com', request: { action: 'burn_nft', collection_id: o, serial: '7' } }; paramo1dUpdate(JSON.parse(JSON.stringify(testState))); }, OLD);
+    await page.waitForSelector('#burn-approve');
+    assert.match(await page.locator('#modal').innerText(), /Old NOID Names NFT/);
+    await page.check('#burn-confirm'); await page.click('#burn-approve');
+    await page.waitForFunction(() => testCalls.some(c => c.op === 'wallet_link_request_done' && c.id === 'b3'));
+    assert.equal((await calls(page, 'asset_send_approve')).at(-1).confirmed_nft, OLD + ':7');
+    assert.equal((await calls(page, 'wallet_link_request_done')).at(-1).txid, 'cd'.repeat(32));
     // No burn button anywhere in the app.
     await page.evaluate(() => $('modal').close());
     await page.evaluate(() => { try { selectTab('nfts'); } catch { } });

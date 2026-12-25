@@ -216,7 +216,9 @@ const AssetSendUI = (() => {
   async function burnReview(request, site, finish, renewed) {
     if (!NAMES_COLLECTIONS.includes(request.collection_id)) throw new Error('Only Parano1d Names NFTs can be burned from a site. Nothing was signed.');
     if (lockedNft(request.collection_id, request.serial)) throw new Error('This NFT has a pending transfer and is locked until it settles.');
-    const held = typeof assetView === 'function' ? (assetView()?.nfts || []).find(n => n.collection_id === request.collection_id && String(n.serial) === String(request.serial)) : null;
+    // 24 Dec: read the verified holdings directly. The gallery hides the retired names collections, but a site may still
+    // ask to burn one of them (the website's "burn old NOID Names" flow).
+    const held = (typeof assetState !== 'undefined' && assetState?.data?.installed ? assetState.data.holdings?.items || [] : []).find(n => n.type === 'nft' && n.collection_id === request.collection_id && String(n.serial) === String(request.serial)) || null;
     if (!held) throw new Error('This wallet doesn’t hold that name NFT. Nothing was signed.');
     let reviewed = renewed;
     if (!reviewed) try { reviewed = await native('asset_send_prepare', request); }
